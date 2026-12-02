@@ -1,0 +1,9 @@
+{
+  "name": "Videcutto",
+  "subdomain": "videcutto.michels.world",
+  "tagline": "Videos go cut & play!",
+  "description": "Video-Editor mit Timeline, Spuren, Übergängen, Text, Audio, Export und Batch-Konvertierung.",
+  "icon": "/icons/logo.svg",
+  "version": "TODO (nicht ermittelt – app.js war zu groß zum vollständigen Lesen, bitte Version aus Footer/About eintragen)",
+  "tags": ["video", "editor", "export"]
+}
