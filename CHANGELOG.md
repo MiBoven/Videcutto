@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.15.1 — 2026-12-05 — Export tuning
+- The hardware encoder gets up to 16 frames at once (a little faster with NVENC)
+- The browser console also shows where the export time went and the longest wait for the encoder
+
 ### 0.15.0 — 2026-12-05 — Faster video export
 - Creating a video waits for the decoder and encoder events instead of checking on a timer — much less idle time, and it no longer nearly stops in a background tab
 - Videos are decoded a few frames ahead; the next clip starts decoding before the cut, so cuts cost no extra time

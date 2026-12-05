@@ -857,12 +857,17 @@
     const secs = (performance.now() - t0) / 1000;
     console.info(`[Videcutto] export: ${duration.toFixed(1)} s video, ${out.width}×${out.height} @ ${out.fps} fps, ${vcfg.codec} (${vcfg.hardwareAcceleration === 'prefer-hardware' ? 'hardware' : 'software/any'}), ${(out.bitrate / 1e6).toFixed(2)} Mbit/s in ${secs.toFixed(1)} s — ${(Math.round(duration * out.fps) / secs).toFixed(0)} frames/s, ${(duration / secs).toFixed(1)}× realtime`);
     // Where the time went (seconds): waiting for decoded frames, drawing, copying the canvas into a frame, waiting for the encoder, flushing at the end.
-    console.info('[Videcutto] export time split (s):', Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, +(v / 1000).toFixed(1)])));
+    const { longest = 0, longestAt = 0, ...split } = stats;
+    console.info('[Videcutto] export time split (s):', Object.fromEntries(Object.entries(split).map(([k, v]) => [k, +(v / 1000).toFixed(1)])));
+    console.info(`[Videcutto] longest wait for the encoder: ${(longest / 1000).toFixed(2)} s at ${longestAt.toFixed(1)} s of the video`);
     onProgress(1, 'finalizing');
     const blob = muxer.finalize();
     return { blob, warnings, out, audioCodec: acfg ? acfg.kind : null, videoCodec: vcodec };
   }
 
+  // Frames handed to the encoder at once: hardware encoders (NVENC …) only run
+  // at full speed when they always have enough frames waiting.
+  const ENC_QUEUE = 16;
   const PREFETCH = 1.5; // seconds: decoders of upcoming clips start this early
 
   async function encodeVideo({ tracks, settings, out, vcfg, muxer, stats = {}, signal, duration, onProgress }) {
@@ -943,7 +948,10 @@
         lap('frame');
         const key = t - lastKeyAt >= keyEvery - 1e-6;
         if (key) lastKeyAt = t;
-        await waitFor(() => encoder.encodeQueueSize < 6 || encError, note, signal);
+        const tw = performance.now();
+        await waitFor(() => encoder.encodeQueueSize < ENC_QUEUE || encError, note, signal);
+        const waited = performance.now() - tw;
+        if (waited > (stats.longest || 0)) { stats.longest = waited; stats.longestAt = t; }
         lap('encWait');
         if (encError) { vf.close(); throw encError; }
         encoder.encode(vf, { keyFrame: key });
