@@ -1,5 +1,13 @@
 # Changelog
 
+### 0.15.0 — 2026-12-05 — Faster video export
+- Creating a video waits for the decoder and encoder events instead of checking on a timer — much less idle time, and it no longer nearly stops in a background tab
+- Videos are decoded a few frames ahead; the next clip starts decoding before the cut, so cuts cost no extra time
+- Picture and sound are encoded at the same time
+- The hardware encoder is tried with every H.264/HEVC profile before falling back to software (before, software High profile won over hardware Main/Baseline)
+- The expensive smoothing filter is only used when a picture is really scaled
+- The browser console shows how fast an export ran (frames per second, × realtime)
+
 ### 0.14.2 — 2026-11-10 — Sharing big files
 - Shared files are handed over without copying them first (big videos took very long or never arrived)
 - Just cut it: long file names wrap instead of running over the edge

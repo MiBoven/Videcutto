@@ -213,7 +213,10 @@
     ctx.translate(x0 + fw / 2, y0 + fh / 2);
     ctx.rotate(r * Math.PI / 180);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    // The expensive filter only pays off when the picture is really scaled.
+    const zoom = g.s * g.k * (fx ? fx.s : 1);
+    const same = Math.abs(zoom * g.sx - 1) < 0.01 && Math.abs(zoom * g.sy - 1) < 0.01;
+    ctx.imageSmoothingQuality = same ? 'low' : 'high';
     ctx.drawImage(src, -rawW * g.s / 2, -rawH * g.s / 2, rawW * g.s, rawH * g.s);
     ctx.restore();
   }
@@ -294,8 +297,10 @@
 
   async function pickVideoEncoder(codec, w, h, fps, bitrate) {
     const list = codec === 'hevc' ? hevcCodecs(w, h, fps) : avcCodecs(w, h, fps);
-    for (const c of list) {
-      for (const hw of ['prefer-hardware', 'no-preference']) {
+    // Hardware first with every profile: a hardware encoder that only does
+    // Main or Baseline is much faster than software with High.
+    for (const hw of ['prefer-hardware', 'no-preference']) {
+      for (const c of list) {
         const cfg = { codec: c, width: w, height: h, bitrate, framerate: fps, bitrateMode: 'variable', latencyMode: 'quality', hardwareAcceleration: hw };
         if (codec === 'hevc') cfg.hevc = { format: 'hevc' }; else cfg.avc = { format: 'avc' };
         try {
@@ -331,13 +336,34 @@
   // ---------------------------------------------------------------------------
   // Export
   // ---------------------------------------------------------------------------
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const aborted = () => new DOMException('Aborted', 'AbortError');
 
-  async function waitFor(cond, signal) {
-    while (!cond()) {
-      if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      await sleep(4);
+  /**
+   * Wakes up whoever waits as soon as something happens (a decoder delivered a
+   * frame, an encoder took one off its queue …) instead of checking on a timer:
+   * timers are slow (≥ 4 ms, on Windows often 16 ms) and nearly stop in
+   * background tabs, while these events are not throttled.
+   */
+  class Notifier {
+    constructor() { this._arm(); }
+    _arm() { this.p = new Promise((r) => { this.r = r; }); }
+    notify() { const r = this.r; this._arm(); r(); }
+    /** Resolves at the next notify(), on abort, or after maxMs as a safety net. */
+    wait(signal, maxMs = 250) {
+      if (signal && signal.aborted) return Promise.reject(aborted());
+      return new Promise((resolve, reject) => {
+        let timer = null;
+        const onAbort = () => { done(); reject(aborted()); };
+        const done = () => { clearTimeout(timer); if (signal) signal.removeEventListener('abort', onAbort); };
+        timer = setTimeout(() => { done(); resolve(); }, maxMs);
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        this.p.then(() => { done(); resolve(); });
+      });
     }
+  }
+
+  async function waitFor(cond, notifier, signal) {
+    while (!cond()) await notifier.wait(signal);
   }
 
   function makeCanvas(w, h) {
@@ -500,7 +526,15 @@
     return trackClips.filter((c) => t >= c.start - 1e-6 && t < c.start + (c.out - c.in) - 1e-6);
   }
 
-  /** Decodes one video clip forward and hands out the frame for a given time. */
+  /**
+   * Decodes one video clip forward and hands out the frame for a given time.
+   * It decodes ahead on its own (a few frames, so hardware decoders that hold
+   * frames back never stall the export) and can be started before its clip
+   * begins: the frames from the keyframe up to the in-point are decoded and
+   * dropped in the meantime, so the cut itself costs no time.
+   */
+  const VIDEO_AHEAD = 4;  // decoded frames kept ready
+  const VIDEO_QUEUE = 8;  // chunks handed to the decoder but not yet decoded
   class VideoReader {
     constructor(clip) {
       this.clip = clip;
@@ -508,47 +542,68 @@
       this.reader = new MP4.BlobReader(clip.source.file);
       this.s = this.track.samples;
       this.i = MP4.keyframeBefore(this.track, clip.in);
+      this.floor = clip.in; // frames at or before this time only replace this.cur
       this.pending = [];
       this.cur = null;
       this.ended = false;
-      this.flushed = false;
+      this.closed = false;
       this.err = null;
-      this.decoder = new VideoDecoder({ output: (f) => this.pending.push(f), error: (e) => { this.err = e; } });
+      this.note = new Notifier();
+      this.decoder = new VideoDecoder({
+        output: (f) => { this.take(f); this.note.notify(); },
+        error: (e) => { this.err = e; this.note.notify(); },
+      });
+      this.decoder.addEventListener('dequeue', () => this.note.notify());
       this.decoder.configure(videoDecoderConfig(this.track));
+      this.ctl = new AbortController();
+      this.run().catch((e) => { if (!this.closed && !this.err) this.err = e; this.note.notify(); });
     }
-    async feed(signal) {
-      const s = this.s;
-      let n = 0;
-      while (n < 4 && this.i < s.count && s.pts[this.i] < this.clip.out + 0.5) {
+    take(f) {
+      if (this.closed) { f.close(); return; }
+      if (!this.pending.length && f.timestamp / 1e6 <= this.floor + 1e-4) {
+        if (this.cur) this.cur.close();
+        this.cur = f;
+      } else this.pending.push(f);
+    }
+    async run() {
+      const s = this.s, signal = this.ctl.signal;
+      while (this.i < s.count && s.pts[this.i] < this.clip.out + 0.5) {
+        await waitFor(() => this.closed || this.err || (this.pending.length < VIDEO_AHEAD && this.decoder.decodeQueueSize < VIDEO_QUEUE), this.note, signal);
+        if (this.closed || this.err) return;
         const k = this.i++;
         const data = await this.reader.read(s.offsets[k], s.sizes[k]);
+        if (this.closed) return;
         this.decoder.decode(new EncodedVideoChunk({ type: s.sync[k] ? 'key' : 'delta', timestamp: Math.round(s.pts[k] * 1e6), duration: Math.round(s.dur[k] * 1e6), data }));
-        n++;
       }
-      if (!n) {
-        if (!this.flushed) { this.flushed = true; await this.decoder.flush(); }
-        this.ended = true;
-        return;
-      }
-      await waitFor(() => this.decoder.decodeQueueSize < 3 || this.pending.length > 0 || this.err, signal);
+      if (this.closed) return;
+      await this.decoder.flush();
+      this.ended = true;
+      this.note.notify();
     }
     /** Latest frame at or before t (file time). */
     async frameAt(t, signal) {
+      this.floor = Math.max(this.floor, t);
       for (;;) {
         if (this.err) throw this.err;
+        let moved = false;
         while (this.pending.length && this.pending[0].timestamp / 1e6 <= t + 1e-4) {
           if (this.cur) this.cur.close();
           this.cur = this.pending.shift();
+          moved = true;
         }
+        if (moved) this.note.notify(); // room to decode ahead again
         if (this.pending.length || this.ended) return this.cur || this.pending[0] || null;
-        await this.feed(signal);
+        await this.note.wait(signal);
       }
     }
     close() {
+      this.closed = true;
+      this.ctl.abort();
       for (const f of this.pending) f.close();
       this.pending = [];
       if (this.cur) { this.cur.close(); this.cur = null; }
       if (this.decoder.state !== 'closed') this.decoder.close();
+      this.note.notify();
     }
   }
 
@@ -568,7 +623,9 @@
       const s = this.track.samples;
       this.i = 0;
       for (let k = 0; k < s.count; k++) if (s.pts[k] <= clip.in) this.i = k; else break;
-      this.decoder = new AudioDecoder({ output: (d) => this.queue.push(d), error: (e) => { this.err = e; } });
+      this.note = new Notifier();
+      this.decoder = new AudioDecoder({ output: (d) => { this.queue.push(d); this.note.notify(); }, error: (e) => { this.err = e; this.note.notify(); } });
+      this.decoder.addEventListener('dequeue', () => this.note.notify());
       this.decoder.configure(audioDecoderConfig(this.track));
     }
     async more(signal) {
@@ -590,7 +647,7 @@
           await this.decoder.flush();
           continue;
         }
-        await waitFor(() => this.decoder.decodeQueueSize < 8 || this.queue.length > 0 || this.err, signal);
+        await waitFor(() => this.decoder.decodeQueueSize < 8 || this.queue.length > 0 || this.err, this.note, signal);
       }
       while (this.queue.length) {
         const ad = this.queue.shift();
@@ -782,28 +839,44 @@
       meta: settings.meta || null, // recording date, place, camera … (export modal → Metadata)
     });
 
+    // Picture and sound are encoded at the same time; if one fails, the other stops too.
     const audioShare = acfg ? 0.12 : 0;
-    await encodeVideo({ tracks, settings, out, vcfg, muxer, signal, duration, onProgress: (f) => onProgress(f * (1 - audioShare), 'video') });
-    if (acfg) {
-      await encodeAudio({ tracks, settings, acfg, muxer, signal, duration, audible, onProgress: (f) => onProgress((1 - audioShare) + f * audioShare, 'audio') });
-    }
+    let vf = 0, af = 0;
+    const report = () => onProgress(vf * (1 - audioShare) + af * audioShare, vf < 1 ? 'video' : 'audio');
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+    const t0 = performance.now();
+    const jobs = [encodeVideo({ tracks, settings, out, vcfg, muxer, signal: ctl.signal, duration, onProgress: (f) => { vf = f; report(); } })];
+    if (acfg) jobs.push(encodeAudio({ tracks, settings, acfg, muxer, signal: ctl.signal, duration, audible, onProgress: (f) => { af = f; report(); } }));
+    const results = await Promise.allSettled(jobs.map((j) => j.catch((e) => { ctl.abort(); throw e; })));
+    if (signal) signal.removeEventListener('abort', onAbort);
+    const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
+    if (failed.length) throw failed.find((e) => !e || e.name !== 'AbortError') || failed[0];
+    const secs = (performance.now() - t0) / 1000;
+    console.info(`[Videcutto] export: ${duration.toFixed(1)} s video, ${out.width}×${out.height} @ ${out.fps} fps, ${vcfg.codec} (${vcfg.hardwareAcceleration === 'prefer-hardware' ? 'hardware' : 'software/any'}), ${(out.bitrate / 1e6).toFixed(2)} Mbit/s in ${secs.toFixed(1)} s — ${(Math.round(duration * out.fps) / secs).toFixed(0)} frames/s, ${(duration / secs).toFixed(1)}× realtime`);
     onProgress(1, 'finalizing');
     const blob = muxer.finalize();
     return { blob, warnings, out, audioCodec: acfg ? acfg.kind : null, videoCodec: vcodec };
   }
 
+  const PREFETCH = 1.5; // seconds: decoders of upcoming clips start this early
+
   async function encodeVideo({ tracks, settings, out, vcfg, muxer, signal, duration, onProgress }) {
     const canvas = makeCanvas(out.width, out.height);
     const ctx = canvas.getContext('2d', { alpha: false });
     let encError = null;
+    const note = new Notifier();
     const encoder = new VideoEncoder({
       output: (chunk, meta) => {
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
         muxer.addVideo(data, chunk.timestamp / 1e6, (chunk.duration || 0) / 1e6, chunk.type === 'key', meta && meta.decoderConfig && meta.decoderConfig.description);
+        note.notify();
       },
-      error: (e) => { encError = e; },
+      error: (e) => { encError = e; note.notify(); },
     });
+    encoder.addEventListener('dequeue', () => note.notify());
     encoder.configure(vcfg);
 
     const frameDur = 1 / out.fps;
@@ -851,10 +924,18 @@
         composite(ctx, out.width, out.height, layers, bgMode, settings.bg);
         // Free decoders of clips that are over.
         for (const [c, r] of readers) if (t + frameDur >= c.start + (c.out - c.in) - 1e-6) { r.close(); readers.delete(c); }
+        // Start the decoders of clips that begin soon, so they are ready at the cut.
+        for (const tr of tracks) {
+          if (tr.kind === 'audio' || tr.hidden || tr.opacity === 0) continue;
+          for (const c of tr.clips) {
+            if (c.kind === 'video' && c.start > t && c.start <= t + PREFETCH && !readers.has(c)) readers.set(c, new VideoReader(c));
+          }
+        }
         const vf = new VideoFrame(canvas, { timestamp: Math.round(t * 1e6), duration: Math.round(frameDur * 1e6) });
         const key = t - lastKeyAt >= keyEvery - 1e-6;
         if (key) lastKeyAt = t;
-        await waitFor(() => encoder.encodeQueueSize < 6, signal);
+        await waitFor(() => encoder.encodeQueueSize < 6 || encError, note, signal);
+        if (encError) { vf.close(); throw encError; }
         encoder.encode(vf, { keyFrame: key });
         vf.close();
         if (k % 5 === 0) onProgress(Math.min(0.999, k / nFrames));
@@ -870,14 +951,16 @@
 
   async function encodeAudio({ tracks, acfg, muxer, signal, duration, audible, onProgress }) {
     let encError = null;
+    const note = new Notifier();
     const encoder = new AudioEncoder({
       output: (chunk, meta) => {
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
         muxer.addAudio(data, chunk.timestamp / 1e6, (chunk.duration || 0) / 1e6, meta && meta.decoderConfig && meta.decoderConfig.description);
       },
-      error: (e) => { encError = e; },
+      error: (e) => { encError = e; note.notify(); },
     });
+    encoder.addEventListener('dequeue', () => note.notify());
     encoder.configure(acfg.cfg);
 
     const BLOCK = 4800; // 0.1 s
@@ -921,7 +1004,8 @@
           data[n + i] = limit(R[i]);
         }
         const ad = new AudioData({ format: 'f32-planar', sampleRate: OUT_RATE, numberOfFrames: n, numberOfChannels: OUT_CHANNELS, timestamp: Math.round((b / OUT_RATE) * 1e6), data });
-        await waitFor(() => encoder.encodeQueueSize < 10, signal);
+        await waitFor(() => encoder.encodeQueueSize < 10 || encError, note, signal);
+        if (encError) { ad.close(); throw encError; }
         encoder.encode(ad);
         ad.close();
         onProgress(Math.min(0.999, (b + n) / total));
