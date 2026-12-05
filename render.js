@@ -847,7 +847,8 @@
     const onAbort = () => ctl.abort();
     if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
     const t0 = performance.now();
-    const jobs = [encodeVideo({ tracks, settings, out, vcfg, muxer, signal: ctl.signal, duration, onProgress: (f) => { vf = f; report(); } })];
+    const stats = { decode: 0, draw: 0, frame: 0, encWait: 0, encode: 0, flush: 0 };
+    const jobs = [encodeVideo({ tracks, settings, out, vcfg, muxer, stats, signal: ctl.signal, duration, onProgress: (f) => { vf = f; report(); } })];
     if (acfg) jobs.push(encodeAudio({ tracks, settings, acfg, muxer, signal: ctl.signal, duration, audible, onProgress: (f) => { af = f; report(); } }));
     const results = await Promise.allSettled(jobs.map((j) => j.catch((e) => { ctl.abort(); throw e; })));
     if (signal) signal.removeEventListener('abort', onAbort);
@@ -855,6 +856,8 @@
     if (failed.length) throw failed.find((e) => !e || e.name !== 'AbortError') || failed[0];
     const secs = (performance.now() - t0) / 1000;
     console.info(`[Videcutto] export: ${duration.toFixed(1)} s video, ${out.width}×${out.height} @ ${out.fps} fps, ${vcfg.codec} (${vcfg.hardwareAcceleration === 'prefer-hardware' ? 'hardware' : 'software/any'}), ${(out.bitrate / 1e6).toFixed(2)} Mbit/s in ${secs.toFixed(1)} s — ${(Math.round(duration * out.fps) / secs).toFixed(0)} frames/s, ${(duration / secs).toFixed(1)}× realtime`);
+    // Where the time went (seconds): waiting for decoded frames, drawing, copying the canvas into a frame, waiting for the encoder, flushing at the end.
+    console.info('[Videcutto] export time split (s):', Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, +(v / 1000).toFixed(1)])));
     onProgress(1, 'finalizing');
     const blob = muxer.finalize();
     return { blob, warnings, out, audioCodec: acfg ? acfg.kind : null, videoCodec: vcodec };
@@ -862,7 +865,7 @@
 
   const PREFETCH = 1.5; // seconds: decoders of upcoming clips start this early
 
-  async function encodeVideo({ tracks, settings, out, vcfg, muxer, signal, duration, onProgress }) {
+  async function encodeVideo({ tracks, settings, out, vcfg, muxer, stats = {}, signal, duration, onProgress }) {
     const canvas = makeCanvas(out.width, out.height);
     const ctx = canvas.getContext('2d', { alpha: false });
     let encError = null;
@@ -891,6 +894,8 @@
         if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
         if (encError) throw encError;
         const t = k * frameDur;
+        let tm = performance.now();
+        const lap = (k) => { const n = performance.now(); stats[k] = (stats[k] || 0) + n - tm; tm = n; };
         const layers = [];
         for (let ti = 0; ti < tracks.length; ti++) {
           const tr = tracks[ti];
@@ -921,7 +926,9 @@
             if (l) layers.push(l);
           }
         }
+        lap('decode');
         composite(ctx, out.width, out.height, layers, bgMode, settings.bg);
+        lap('draw');
         // Free decoders of clips that are over.
         for (const [c, r] of readers) if (t + frameDur >= c.start + (c.out - c.in) - 1e-6) { r.close(); readers.delete(c); }
         // Start the decoders of clips that begin soon, so they are ready at the cut.
@@ -931,16 +938,22 @@
             if (c.kind === 'video' && c.start > t && c.start <= t + PREFETCH && !readers.has(c)) readers.set(c, new VideoReader(c));
           }
         }
+        tm = performance.now();
         const vf = new VideoFrame(canvas, { timestamp: Math.round(t * 1e6), duration: Math.round(frameDur * 1e6) });
+        lap('frame');
         const key = t - lastKeyAt >= keyEvery - 1e-6;
         if (key) lastKeyAt = t;
         await waitFor(() => encoder.encodeQueueSize < 6 || encError, note, signal);
+        lap('encWait');
         if (encError) { vf.close(); throw encError; }
         encoder.encode(vf, { keyFrame: key });
+        lap('encode');
         vf.close();
         if (k % 5 === 0) onProgress(Math.min(0.999, k / nFrames));
       }
+      const tf = performance.now();
       await encoder.flush();
+      stats.flush = (stats.flush || 0) + performance.now() - tf;
       if (encError) throw encError;
     } finally {
       for (const r of readers.values()) r.close();
