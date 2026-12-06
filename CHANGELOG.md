@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.16.1 — 2026-12-06 — Faster encoding option removed
+- The *Faster encoding* option is gone again: with a graphics card it was not faster in tests, only less sharp
+- The browser console lists every wait for the encoder over 1 s (which part, when), to find the occasional pauses
+
 ### 0.16.0 — 2026-12-06 — Parallel encoding, faster encoding option
 - Longer videos are encoded in 2–3 parts at the same time (from 20 s / 120 s) and joined into one file; if that fails, it falls back to one part
 - New export option *Faster encoding*: uses the encoder's fast mode — quicker, especially with a graphics card, slightly less sharp at the same file size
