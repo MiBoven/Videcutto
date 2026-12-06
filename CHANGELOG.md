@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.16.2 — 2026-12-06 — File size warning
+- Max. file size: a warning shows when the size is too small for the video's length, and how big the file will really be
+- The logo also shows when Videcutto is opened from a local folder
+
 ### 0.16.1 — 2026-12-06 — Faster encoding option removed
 - The *Faster encoding* option is gone again: with a graphics card it was not faster in tests, only less sharp
 - The browser console lists every wait for the encoder over 1 s (which part, when), to find the occasional pauses

@@ -55,6 +55,7 @@
     let audioBitrate = 128_000;
     let bitrate;
     let scaled = false;
+    let tooSmall = false; // the target file size can't be reached: the video needs a minimum bitrate
 
     if (settings.quality === 'custom') {
       bitrate = Math.round(Math.min(100, Math.max(0.1, settings.bitrateMbps || 5)) * 1e6);
@@ -62,6 +63,7 @@
       const totalBits = Math.max(0.2, settings.targetMB || 25) * 8e6 * 0.96;
       const perSec = totalBits / Math.max(0.5, duration);
       audioBitrate = perSec > 1_000_000 ? 128_000 : perSec > 400_000 ? 96_000 : 64_000;
+      tooSmall = perSec - audioBitrate < 120_000;
       bitrate = Math.max(120_000, perSec - audioBitrate);
       if (!settings.lockRes) {
         // Too few bits for this many pixels looks blocky — a smaller picture with
@@ -97,7 +99,7 @@
     const srcAudio = Math.max(0, ...vids.map((s) => s.audioBitrate || 0));
     if (srcAudio > 0 && !sources.some((x) => x.kind === 'audio')) audioBitrate = Math.min(audioBitrate, Math.max(64_000, Math.ceil(srcAudio / 32_000) * 32_000));
 
-    return { width: w, height: h, fps, bitrate, audioBitrate, capped, scaled };
+    return { width: w, height: h, fps, bitrate, audioBitrate, capped, scaled, tooSmall };
   }
 
   function estimateSize(out, duration, withAudio) {

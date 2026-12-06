@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.16.1';
+  const VERSION = '0.16.2';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -6506,6 +6506,7 @@
     const onlyVideos = visual.length && visual.every((x) => x.kind === 'video');
     let html = `${out.width}×${out.height} · ${out.fps} fps · ${(out.bitrate / 1e6).toFixed(1)} Mbit/s · ${fmtTime(dur, false)}<br>` +
       `Estimated size: <strong>≈ ${fmtSize(est)}</strong>` + (srcBytes ? ` (source videos ≈ ${fmtSize(srcBytes)})` : '');
+    if (out.tooSmall && est > exportState.targetMB * 1e6 * 1.05) html += `<span class="warn-line">${exportState.targetMB} MB is too small for ${fmtTime(dur, false)} of video — the file will be about ${fmtSize(est)}. Shorten the video for a smaller file.</span>`;
     if (out.scaled) html += `<span class="warn-line">Exported as ${out.width}×${out.height} — at this file size, a smaller picture looks better than a blocky one. Tick "Keep resolution" to prevent this.</span>`;
     if (onlyVideos && est >= srcBytes * 0.9) html += '<span class="warn-line">This video is already strongly compressed — exporting won\'t make it noticeably smaller.</span>';
     else if (out.capped) html += '<span class="hint-line">Bitrate limited so the file doesn\'t get bigger than the source.</span>';
