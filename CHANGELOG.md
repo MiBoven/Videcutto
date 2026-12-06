@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.16.0 — 2026-12-06 — Parallel encoding, faster encoding option
+- Longer videos are encoded in 2–3 parts at the same time (from 20 s / 120 s) and joined into one file; if that fails, it falls back to one part
+- New export option *Faster encoding*: uses the encoder's fast mode — quicker, especially with a graphics card, slightly less sharp at the same file size
+- The console shows how many parts ran at once and which encoder mode was used
+
 ### 0.15.1 — 2026-12-05 — Export tuning
 - The hardware encoder gets up to 16 frames at once (a little faster with NVENC)
 - The browser console also shows where the export time went and the longest wait for the encoder

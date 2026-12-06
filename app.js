@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.15.1';
+  const VERSION = '0.16.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -6327,7 +6327,7 @@
   $('metaDone').addEventListener('click', closeMeta);
   $('metaModal').addEventListener('click', (e) => { if (e.target.id === 'metaModal') closeMeta(); });
 
-  const exportDefaults = () => ({ scope: 'all', res: '1080', resW: 1920, resH: 1080, quality: 'standard', bitrateMbps: 5, targetMB: 25, lockRes: false, fps: '30', codec: 'avc' });
+  const exportDefaults = () => ({ scope: 'all', res: '1080', resW: 1920, resH: 1080, quality: 'standard', bitrateMbps: 5, targetMB: 25, lockRes: false, fps: '30', codec: 'avc', fast: false });
   let exportState = Object.assign(exportDefaults(), store.get('export2', {}));
 
   function resolutionOptions() {
@@ -6378,7 +6378,7 @@
     return {
       width: d.w, height: d.h,
       quality: exportState.quality, bitrateMbps: exportState.bitrateMbps, targetMB: exportState.targetMB, lockRes: exportState.lockRes,
-      fps: exportState.fps, codec: exportState.codec, muteAll,
+      fps: exportState.fps, codec: exportState.codec, fast: !!exportState.fast, muteAll,
       fit: canvasState.bg === 'blur' ? 'blur' : 'bars', bg: canvasState.bgColor,
       meta: exportMeta(),
     };
@@ -6390,6 +6390,7 @@
     $('bitrateMbps').value = exportState.bitrateMbps;
     $('targetMB').value = exportState.targetMB;
     $('lockRes').checked = !!exportState.lockRes;
+    $('fastEnc').checked = !!exportState.fast;
     $('fpsSel').value = exportState.fps;
     if (!$('codecSel').querySelector(`option[value="${exportState.codec}"]`).disabled) $('codecSel').value = exportState.codec;
     $('scopeToggle').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.scope === exportState.scope));
@@ -6418,12 +6419,13 @@
     exportState.lockRes = $('lockRes').checked;
     exportState.fps = $('fpsSel').value;
     exportState.codec = $('codecSel').value;
+    exportState.fast = $('fastEnc').checked;
     store.set('export2', exportState);
     syncExportUI();
     updateEstimate();
     scheduleSave();
   }
-  ['qualitySel', 'bitrateMbps', 'targetMB', 'lockRes', 'fpsSel', 'codecSel'].forEach((id) => $(id).addEventListener('change', onExportChange));
+  ['qualitySel', 'bitrateMbps', 'targetMB', 'lockRes', 'fpsSel', 'codecSel', 'fastEnc'].forEach((id) => $(id).addEventListener('change', onExportChange));
   $('scopeToggle').addEventListener('click', (e) => {
     const b = e.target.closest('.seg-btn');
     if (!b) return;

@@ -295,13 +295,15 @@
     return [`hvc1.1.6.L${lvl}.B0`, `hev1.1.6.L${lvl}.B0`];
   }
 
-  async function pickVideoEncoder(codec, w, h, fps, bitrate) {
+  // fast: the encoder's fast mode ('realtime') instead of its thorough one ('quality') —
+  // much quicker with some hardware encoders, at a slightly lower picture quality per bit.
+  async function pickVideoEncoder(codec, w, h, fps, bitrate, fast) {
     const list = codec === 'hevc' ? hevcCodecs(w, h, fps) : avcCodecs(w, h, fps);
     // Hardware first with every profile: a hardware encoder that only does
     // Main or Baseline is much faster than software with High.
     for (const hw of ['prefer-hardware', 'no-preference']) {
       for (const c of list) {
-        const cfg = { codec: c, width: w, height: h, bitrate, framerate: fps, bitrateMode: 'variable', latencyMode: 'quality', hardwareAcceleration: hw };
+        const cfg = { codec: c, width: w, height: h, bitrate, framerate: fps, bitrateMode: 'variable', latencyMode: fast ? 'realtime' : 'quality', hardwareAcceleration: hw };
         if (codec === 'hevc') cfg.hevc = { format: 'hevc' }; else cfg.avc = { format: 'avc' };
         try {
           const r = await VideoEncoder.isConfigSupported(cfg);
@@ -536,13 +538,13 @@
   const VIDEO_AHEAD = 4;  // decoded frames kept ready
   const VIDEO_QUEUE = 8;  // chunks handed to the decoder but not yet decoded
   class VideoReader {
-    constructor(clip) {
+    constructor(clip, from = clip.in) {
       this.clip = clip;
       this.track = clip.source.demux.video;
       this.reader = new MP4.BlobReader(clip.source.file);
       this.s = this.track.samples;
-      this.i = MP4.keyframeBefore(this.track, clip.in);
-      this.floor = clip.in; // frames at or before this time only replace this.cur
+      this.i = MP4.keyframeBefore(this.track, from);
+      this.floor = from; // frames at or before this time only replace this.cur
       this.pending = [];
       this.cur = null;
       this.ended = false;
@@ -799,7 +801,7 @@
    *     — visual tracks first (main track first), audio tracks after them. Audio-file sources carry
    *     their decoded sound in source.pcm ([L, R] at 48 kHz).
    *     — bottom (main) track first; clip in/out are in the file's time, start in timeline time
-   *   duration, settings: { width, height, fps, quality, …, codec, muteAll, fit, bg },
+   *   duration, settings: { width, height, fps, quality, …, codec, fast, muteAll, fit, bg },
    *   onProgress(fraction, label), signal
    * }
    * @returns { blob, warnings, out, audioCodec, videoCodec }
@@ -815,12 +817,12 @@
     const out = computeOutput(settings, sources, duration);
 
     // Encoder selection
-    let vcfg = await pickVideoEncoder(settings.codec === 'hevc' ? 'hevc' : 'avc', out.width, out.height, out.fps, out.bitrate);
+    let vcfg = await pickVideoEncoder(settings.codec === 'hevc' ? 'hevc' : 'avc', out.width, out.height, out.fps, out.bitrate, settings.fast);
     let vcodec = settings.codec === 'hevc' ? 'hevc' : 'avc';
     if (!vcfg && vcodec === 'hevc') {
       warnings.push('HEVC encoding is not available here — exported as H.264 instead.');
       vcodec = 'avc';
-      vcfg = await pickVideoEncoder('avc', out.width, out.height, out.fps, out.bitrate);
+      vcfg = await pickVideoEncoder('avc', out.width, out.height, out.fps, out.bitrate, settings.fast);
     }
     if (!vcfg) throw new Error(`No video encoder available for ${out.width}×${out.height}.`);
 
@@ -848,15 +850,16 @@
     if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
     const t0 = performance.now();
     const stats = { decode: 0, draw: 0, frame: 0, encWait: 0, encode: 0, flush: 0 };
-    const jobs = [encodeVideo({ tracks, settings, out, vcfg, muxer, stats, signal: ctl.signal, duration, onProgress: (f) => { vf = f; report(); } })];
+    let parts = 1;
+    const jobs = [encodeVideo({ tracks, settings, out, vcfg, muxer, stats, signal: ctl.signal, duration, onProgress: (f) => { vf = f; report(); } }).then((n) => { parts = n; })];
     if (acfg) jobs.push(encodeAudio({ tracks, settings, acfg, muxer, signal: ctl.signal, duration, audible, onProgress: (f) => { af = f; report(); } }));
     const results = await Promise.allSettled(jobs.map((j) => j.catch((e) => { ctl.abort(); throw e; })));
     if (signal) signal.removeEventListener('abort', onAbort);
     const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
     if (failed.length) throw failed.find((e) => !e || e.name !== 'AbortError') || failed[0];
     const secs = (performance.now() - t0) / 1000;
-    console.info(`[Videcutto] export: ${duration.toFixed(1)} s video, ${out.width}×${out.height} @ ${out.fps} fps, ${vcfg.codec} (${vcfg.hardwareAcceleration === 'prefer-hardware' ? 'hardware' : 'software/any'}), ${(out.bitrate / 1e6).toFixed(2)} Mbit/s in ${secs.toFixed(1)} s — ${(Math.round(duration * out.fps) / secs).toFixed(0)} frames/s, ${(duration / secs).toFixed(1)}× realtime`);
-    // Where the time went (seconds): waiting for decoded frames, drawing, copying the canvas into a frame, waiting for the encoder, flushing at the end.
+    console.info(`[Videcutto] export: ${duration.toFixed(1)} s video, ${out.width}×${out.height} @ ${out.fps} fps, ${vcfg.codec} (${vcfg.hardwareAcceleration === 'prefer-hardware' ? 'hardware' : 'software/any'}), ${(out.bitrate / 1e6).toFixed(2)} Mbit/s, ${parts} part${parts > 1 ? 's' : ''} at once, latency ${vcfg.latencyMode || 'quality'}, in ${secs.toFixed(1)} s — ${(Math.round(duration * out.fps) / secs).toFixed(0)} frames/s, ${(duration / secs).toFixed(1)}× realtime`);
+    // Where the time went (seconds, added up over all parts): waiting for decoded frames, drawing, copying the canvas into a frame, waiting for the encoder, flushing at the end.
     const { longest = 0, longestAt = 0, ...split } = stats;
     console.info('[Videcutto] export time split (s):', Object.fromEntries(Object.entries(split).map(([k, v]) => [k, +(v / 1000).toFixed(1)])));
     console.info(`[Videcutto] longest wait for the encoder: ${(longest / 1000).toFixed(2)} s at ${longestAt.toFixed(1)} s of the video`);
@@ -870,16 +873,113 @@
   const ENC_QUEUE = 16;
   const PREFETCH = 1.5; // seconds: decoders of upcoming clips start this early
 
-  async function encodeVideo({ tracks, settings, out, vcfg, muxer, stats = {}, signal, duration, onProgress }) {
+  // Longer videos are cut into parts that are encoded at the same time, each
+  // with its own encoder (and decoders): a hardware encoder is only partly busy
+  // with one stream, and software encoders get more CPU cores this way. Every
+  // part starts with a keyframe, so the parts are simply put one after another.
+  const partsFor = (duration) => (duration >= 120 ? 3 : duration >= 20 ? 2 : 1);
+
+  const u8 = (b) => (b instanceof Uint8Array ? b : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b));
+  const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+  /** Parameter sets (SPS/PPS, for HEVC also VPS) in an avcC/hvcC box and the NAL length size. */
+  function paramSets(desc, hevc) {
+    const d = desc, nals = [];
+    const take = (p) => { const l = (d[p] << 8) | d[p + 1]; nals.push(d.subarray(p + 2, p + 2 + l)); return p + 2 + l; };
+    if (hevc) {
+      let p = 23;
+      for (let a = 0, na = d[22]; a < na; a++) { const n = (d[p + 1] << 8) | d[p + 2]; p += 3; for (let i = 0; i < n; i++) p = take(p); }
+      return { lsz: (d[21] & 3) + 1, nals };
+    }
+    let p = 5;
+    for (let i = 0, n = d[p++] & 31; i < n; i++) p = take(p);
+    for (let i = 0, n = d[p++]; i < n; i++) p = take(p);
+    return { lsz: (d[4] & 3) + 1, nals };
+  }
+  /** The NAL units as length-prefixed sample data. */
+  function inbandBytes(nals, lsz) {
+    const out = new Uint8Array(nals.reduce((s, n) => s + lsz + n.length, 0));
+    let p = 0;
+    for (const n of nals) {
+      for (let b = lsz - 1; b >= 0; b--) out[p++] = (n.length >>> (8 * b)) & 255;
+      out.set(n, p); p += n.length;
+    }
+    return out;
+  }
+
+  /**
+   * Put the encoded parts into the muxer. A part whose encoder chose other
+   * parameter sets than the first carries them in its keyframes (in-band).
+   * Returns false if the parts can't be joined (then they are encoded again as one).
+   */
+  function joinParts(parts, muxer, hevc) {
+    const first = parts.find((p) => p.description);
+    const base = first ? first.description : null;
+    const baseInfo = base ? paramSets(base, hevc) : null;
+    const prefix = [];
+    for (const p of parts) {
+      if (!base || !p.description || sameBytes(p.description, base)) { prefix.push(null); continue; }
+      const ps = paramSets(p.description, hevc);
+      if (ps.lsz !== baseInfo.lsz) return false;
+      prefix.push(inbandBytes(ps.nals, ps.lsz));
+    }
+    if (prefix.some(Boolean)) console.info('[Videcutto] export: the parts use different parameter sets — they are carried in-band');
+    parts.forEach((p, i) => {
+      for (const c of p.chunks) {
+        let data = c.data;
+        if (prefix[i] && c.key) { const d = new Uint8Array(prefix[i].length + data.length); d.set(prefix[i]); d.set(data, prefix[i].length); data = d; }
+        muxer.addVideo(data, c.pts, c.dur, c.key, base);
+      }
+    });
+    return true;
+  }
+
+  /** Encode the picture; returns the number of parts used. */
+  async function encodeVideo(opts) {
+    const { out, duration, muxer, signal, onProgress, vcfg } = opts;
+    const nFrames = Math.max(1, Math.round(duration * out.fps));
+    const hevc = !/^avc/.test(vcfg.codec);
+    let n = partsFor(duration);
+    for (;;) {
+      const bounds = Array.from({ length: n + 1 }, (_, i) => Math.round((nFrames * i) / n));
+      const done = new Array(n).fill(0);
+      const ctl = new AbortController();
+      const onAbort = () => ctl.abort();
+      if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+      let results;
+      try {
+        results = await Promise.allSettled(bounds.slice(0, -1).map((k0, i) => encodePart({
+          ...opts, k0, k1: bounds[i + 1], signal: ctl.signal,
+          onFrames: (f) => { done[i] = f; onProgress(Math.min(0.999, done.reduce((a, b) => a + b, 0) / nFrames)); },
+        }).catch((e) => { ctl.abort(); throw e; })));
+      } finally {
+        if (signal) signal.removeEventListener('abort', onAbort);
+      }
+      if (signal && signal.aborted) throw aborted();
+      const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
+      if (!failed.length && joinParts(results.map((r) => r.value), muxer, hevc)) { onProgress(1); return n; }
+      const err = failed.find((e) => !e || e.name !== 'AbortError') || failed[0];
+      if (n === 1) throw err;
+      console.warn('[Videcutto] export: encoding in parts failed, encoding again in one piece', err || '');
+      n = 1;
+    }
+  }
+
+  /** Encode frames k0 … k1-1 with an encoder of their own; returns { chunks, description }. */
+  async function encodePart({ tracks, settings, out, vcfg, stats = {}, signal, k0, k1, onFrames }) {
     const canvas = makeCanvas(out.width, out.height);
     const ctx = canvas.getContext('2d', { alpha: false });
     let encError = null;
     const note = new Notifier();
+    const chunks = [];
+    let description = null;
     const encoder = new VideoEncoder({
       output: (chunk, meta) => {
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
-        muxer.addVideo(data, chunk.timestamp / 1e6, (chunk.duration || 0) / 1e6, chunk.type === 'key', meta && meta.decoderConfig && meta.decoderConfig.description);
+        chunks.push({ data, pts: chunk.timestamp / 1e6, dur: (chunk.duration || 0) / 1e6, key: chunk.type === 'key' });
+        const d = meta && meta.decoderConfig && meta.decoderConfig.description;
+        if (d && !description) description = new Uint8Array(u8(d));
         note.notify();
       },
       error: (e) => { encError = e; note.notify(); },
@@ -889,18 +989,17 @@
 
     const frameDur = 1 / out.fps;
     const keyEvery = 2; // seconds
-    let lastKeyAt = -Infinity;
-    const nFrames = Math.max(1, Math.round(duration * out.fps));
+    let lastKeyAt = -Infinity; // the first frame of every part is a keyframe
     const readers = new Map(); // clip -> VideoReader
     const bgMode = settings.fit === 'blur' ? 'blur' : 'bars';
 
     try {
-      for (let k = 0; k < nFrames; k++) {
-        if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      for (let k = k0; k < k1; k++) {
+        if (signal && signal.aborted) throw aborted();
         if (encError) throw encError;
         const t = k * frameDur;
         let tm = performance.now();
-        const lap = (k) => { const n = performance.now(); stats[k] = (stats[k] || 0) + n - tm; tm = n; };
+        const lap = (key) => { const n = performance.now(); stats[key] = (stats[key] || 0) + n - tm; tm = n; };
         const layers = [];
         for (let ti = 0; ti < tracks.length; ti++) {
           const tr = tracks[ti];
@@ -913,7 +1012,8 @@
             const base = { tf: c.tf, opacity, isMain, alpha: st.alpha * (c.opacity == null ? 1 : c.opacity), fx: st.fx };
             if (c.kind === 'video') {
               let r = readers.get(c);
-              if (!r) { r = new VideoReader(c); readers.set(c, r); }
+              // A part can begin in the middle of a clip: start decoding there.
+              if (!r) { r = new VideoReader(c, Math.max(c.in, c.in + (t - c.start))); readers.set(c, r); }
               const f = await r.frameAt(c.in + (t - c.start), signal);
               return f ? { ...base, drawable: f, w: f.displayWidth, h: f.displayHeight, rot: c.source.rotation, isColor: false } : null;
             }
@@ -936,11 +1036,12 @@
         lap('draw');
         // Free decoders of clips that are over.
         for (const [c, r] of readers) if (t + frameDur >= c.start + (c.out - c.in) - 1e-6) { r.close(); readers.delete(c); }
-        // Start the decoders of clips that begin soon, so they are ready at the cut.
+        // Start the decoders of clips that begin soon (within this part), so they are ready at the cut.
+        const tEnd = k1 * frameDur;
         for (const tr of tracks) {
           if (tr.kind === 'audio' || tr.hidden || tr.opacity === 0) continue;
           for (const c of tr.clips) {
-            if (c.kind === 'video' && c.start > t && c.start <= t + PREFETCH && !readers.has(c)) readers.set(c, new VideoReader(c));
+            if (c.kind === 'video' && c.start > t && c.start <= t + PREFETCH && c.start < tEnd && !readers.has(c)) readers.set(c, new VideoReader(c));
           }
         }
         tm = performance.now();
@@ -957,7 +1058,7 @@
         encoder.encode(vf, { keyFrame: key });
         lap('encode');
         vf.close();
-        if (k % 5 === 0) onProgress(Math.min(0.999, k / nFrames));
+        if ((k - k0) % 5 === 0) onFrames(k - k0);
       }
       const tf = performance.now();
       await encoder.flush();
@@ -967,7 +1068,8 @@
       for (const r of readers.values()) r.close();
       if (encoder.state !== 'closed') encoder.close();
     }
-    onProgress(1);
+    onFrames(k1 - k0);
+    return { chunks, description };
   }
 
   async function encodeAudio({ tracks, acfg, muxer, signal, duration, audible, onProgress }) {

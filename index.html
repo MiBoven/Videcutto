@@ -714,6 +714,10 @@
         <option value="hevc" disabled>HEVC · not supported here</option>
       </select>
     </div>
+    <div class="field check" id="fastEncField">
+      <label for="fastEnc">Faster encoding</label>
+      <input type="checkbox" id="fastEnc">
+    </div>
     <p class="estimate" id="estimate"></p>
     <button class="btn-primary wide" id="exportBtn">Create video</button>
 
@@ -1253,6 +1257,7 @@
       <ul>
         <li><strong>Canvas</strong> sets the format and what fills empty space: a color or a blurred copy of the main track.</li>
         <li><strong>Create video…</strong> opens the export window: file name, whole timeline or <em>Selected clip only</em> (needs a selected clip), resolution, quality, frame rate, codec.</li>
+        <li><em>Faster encoding</em> uses the encoder's fast mode — often much quicker with a graphics card, the picture is slightly less sharp at the same file size.</li>
         <li><em>Max. file size</em> may lower the resolution — tick <em>Keep resolution</em> to prevent it. Videos never get a higher bitrate than their source.</li>
         <li>The <strong>file name</strong> is automatic: for a single video it's the original name plus what changed (e.g. <code>_720p_small_30fps</code>). <strong>▾</strong> offers other names, tags to add and placeholders (<code>*</code>, <code>#</code>, <code>$Y$M$D</code>, <code>$P</code> …).</li>
         <li><strong>Metadata</strong> (recording date, place, camera) is kept automatically from the first clip's file — choose another file, own values or none with <em>Change…</em>, or leave out just the place. 🏷 in the Contents list does the same for a file.</li>
