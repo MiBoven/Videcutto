@@ -646,7 +646,7 @@
     </div>
     <div class="field stack name-field">
       <div class="label-row"><label for="fileNameInput">File name</label><button type="button" class="btn-chip info-chip" id="nameMoreBtn" title="Name options: automatic, original, tags to add, placeholders" aria-expanded="false" aria-controls="nameBox">▾</button></div>
-      <div class="input-unit"><input type="text" id="fileNameInput" autocomplete="off" spellcheck="false" maxlength="160"><span>.mp4</span></div>
+      <div class="input-unit"><input type="text" id="fileNameInput" autocomplete="off" spellcheck="false" maxlength="160"><span id="fileExt">.mp4</span></div>
       <div class="name-preview" id="fileNamePreview" hidden></div>
     </div>
     <div class="x-box" id="nameBox" hidden>
@@ -656,7 +656,7 @@
       <div class="chips" id="tagChips"></div>
       <button type="button" class="link-btn" id="namePhBtn">Placeholders: * # $Y $M $D $h $m $s $R $P $Q $F $B …</button>
     </div>
-    <div class="field">
+    <div class="field" id="metaField">
       <label for="metaInfoBtn">Metadata</label>
       <div class="meta-row"><span id="metaSummary" class="meta-sum">…</span><button type="button" class="btn-chip info-chip" id="metaInfoBtn" title="Metadata: what goes into the video and where it comes from" aria-expanded="false" aria-controls="metaInfo">ⓘ</button></div>
     </div>
@@ -672,6 +672,41 @@
       <button type="button" class="seg-btn" data-scope="marked" disabled>Marked area</button>
     </div>
     <div class="field">
+      <label for="formatSel">Format</label>
+      <select id="formatSel">
+        <option value="mp4">MP4 · video, plays everywhere</option>
+        <option value="mov">MOV · QuickTime (Apple)</option>
+        <option value="mkv">MKV · Matroska</option>
+        <option value="webm">WebM · for the web</option>
+        <option value="gif">GIF · animation, no sound, max. 60 s</option>
+        <option value="mp3">MP3 · sound only</option>
+        <option value="ogg">OGG · sound only (Opus)</option>
+      </select>
+    </div>
+    <div class="field" id="gifSizeField" hidden>
+      <label for="gifSize">GIF size</label>
+      <select id="gifSize">
+        <option value="320">320 px</option>
+        <option value="480">480 px</option>
+        <option value="640">640 px</option>
+        <option value="800">800 px</option>
+      </select>
+    </div>
+    <div class="field" id="gifFpsField" hidden>
+      <label for="gifFps">GIF frame rate</label>
+      <select id="gifFps">
+        <option value="10">10 fps</option>
+        <option value="12">12 fps</option>
+        <option value="15">15 fps</option>
+        <option value="20">20 fps</option>
+        <option value="25">25 fps</option>
+      </select>
+    </div>
+    <div class="field check" id="gifLoopField" hidden>
+      <label for="gifLoop">Play in a loop</label>
+      <input type="checkbox" id="gifLoop" checked>
+    </div>
+    <div class="field" id="resField">
       <label for="resSel">Resolution</label>
       <select id="resSel"></select>
     </div>
@@ -679,7 +714,7 @@
       <label>Width × height</label>
       <div class="wh"><input type="number" id="resW" min="16" max="8192" step="2" inputmode="numeric"><span>×</span><input type="number" id="resH" min="16" max="8192" step="2" inputmode="numeric"></div>
     </div>
-    <div class="field">
+    <div class="field" id="qualityField">
       <label for="qualitySel">Quality</label>
       <select id="qualitySel">
         <option value="small">Small</option>
@@ -701,19 +736,29 @@
       <label for="lockRes">Keep resolution</label>
       <input type="checkbox" id="lockRes">
     </div>
-    <div class="field">
+    <div class="field" id="fpsField">
       <label for="fpsSel">Frame rate</label>
       <select id="fpsSel">
+        <option value="10">10 fps</option>
+        <option value="12">12 fps</option>
+        <option value="15">15 fps</option>
+        <option value="20">20 fps</option>
+        <option value="23.976">23.976 fps · film (NTSC)</option>
+        <option value="24">24 fps · film</option>
+        <option value="25">25 fps · PAL</option>
+        <option value="29.97">29.97 fps · NTSC</option>
         <option value="30">30 fps</option>
+        <option value="48">48 fps</option>
+        <option value="50">50 fps · PAL</option>
+        <option value="59.94">59.94 fps · NTSC</option>
         <option value="60">60 fps</option>
         <option value="original">Like source (max. 60)</option>
       </select>
     </div>
-    <div class="field">
+    <div class="field" id="codecField">
       <label for="codecSel">Codec</label>
       <select id="codecSel">
         <option value="avc">H.264 · universal</option>
-        <option value="hevc" disabled>HEVC · not supported here</option>
       </select>
     </div>
     <p class="estimate" id="estimate"></p>
@@ -854,7 +899,7 @@
       <div class="field"><label for="bQualitySel">Quality</label><select id="bQualitySel"><option value="small">Small</option><option value="standard" selected>Standard</option><option value="high">High</option><option value="custom">Custom bitrate</option><option value="target">Max. file size (each)</option></select></div>
       <div class="field" id="bBitrateField" hidden><label for="bBitrate">Bitrate</label><div class="input-unit"><input type="number" id="bBitrate" min="0.1" max="100" step="0.1" value="4"><span>Mbit/s</span></div></div>
       <div class="field" id="bTargetField" hidden><label for="bTarget">Max. size</label><div class="input-unit"><input type="number" id="bTarget" min="1" max="4000" step="1" value="25"><span>MB</span></div></div>
-      <div class="field"><label for="bFpsSel">Frame rate</label><select id="bFpsSel"><option value="30" selected>30 fps</option><option value="60">60 fps</option><option value="original">Like the source</option></select></div>
+      <div class="field"><label for="bFpsSel">Frame rate</label><select id="bFpsSel"><option value="10">10 fps</option><option value="12">12 fps</option><option value="15">15 fps</option><option value="20">20 fps</option><option value="23.976">23.976 fps · film (NTSC)</option><option value="24">24 fps · film</option><option value="25">25 fps · PAL</option><option value="29.97">29.97 fps · NTSC</option><option value="30" selected>30 fps</option><option value="48">48 fps</option><option value="50">50 fps · PAL</option><option value="59.94">59.94 fps · NTSC</option><option value="60">60 fps</option><option value="original">Like the source</option></select></div>
       <div class="field"><label for="bCodecSel">Codec</label><select id="bCodecSel"><option value="avc">H.264 · universal</option><option value="hevc" disabled>HEVC · not supported here</option></select></div>
       <div class="field"><label for="bSoundSel">Sound</label><select id="bSoundSel"><option value="keep">Keep</option><option value="remove">Remove</option></select></div>
       <div class="field"><label for="bMetaSel">Metadata</label><select id="bMetaSel"><option value="all">Keep all (date, place, camera …)</option><option value="noloc">Keep, without the place</option><option value="none">Remove all</option></select></div>
@@ -1255,10 +1300,12 @@
       <summary>Canvas &amp; creating the video</summary>
       <ul>
         <li><strong>Canvas</strong> sets the format and what fills empty space: a color or a blurred copy of the main track.</li>
-        <li><strong>Create video…</strong> opens the export window: file name, whole timeline, <em>Selected clip</em> (needs a selected clip) or <em>Marked area</em> (needs a marked area), resolution, quality, frame rate, codec.</li>
+        <li><strong>Create video…</strong> opens the export window: file name, whole timeline, <em>Selected clip</em> (needs a selected clip) or <em>Marked area</em> (needs a marked area), format, resolution, quality, frame rate, codec.</li>
+        <li><strong>Formats:</strong> <em>MP4</em> plays everywhere (H.264 or HEVC). <em>MOV</em> is Apple's QuickTime format (without AAC in the browser the sound is stored uncompressed). <em>MKV</em> holds H.264, HEVC, VP9 or AV1. <em>WebM</em> is VP9, AV1 or VP8 with Opus sound — VP9/AV1 are usually encoded by the processor and take clearly longer. <em>GIF</em>: an animation without sound, at most 60 seconds, with its own size, frame rate and loop setting. <em>MP3</em> and <em>OGG</em> save only the sound (quality = 96 / 160 / 256 kbit/s).</li>
+        <li><strong>Frame rates</strong> from 10 to 60 fps, including 23.976, 29.97 and 59.94 (NTSC) and 25/50 (PAL). Videos never get more frames per second than their source has (stills can).</li>
         <li><em>Max. file size</em> may lower the resolution — tick <em>Keep resolution</em> to prevent it. Videos never get a higher bitrate than their source.</li>
         <li>The <strong>file name</strong> is automatic: for a single video it's the original name plus what changed (e.g. <code>_720p_small_30fps</code>). <strong>▾</strong> offers other names, tags to add and placeholders (<code>*</code>, <code>#</code>, <code>$Y$M$D</code>, <code>$P</code> …).</li>
-        <li><strong>Metadata</strong> (recording date, place, camera) is kept automatically from the first clip's file — choose another file, own values or none with <em>Change…</em>, or leave out just the place. 🏷 in the Contents list does the same for a file.</li>
+        <li><strong>Metadata</strong> (MP4 and MOV; recording date, place, camera) is kept automatically from the first clip's file — choose another file, own values or none with <em>Change…</em>, or leave out just the place. 🏷 in the Contents list does the same for a file.</li>
         <li>You can <strong>close the window while it's working</strong> — the button shows the progress and then <em>Video ready</em>.</li>
         <li>The preview may stutter with many videos at once — the created video doesn't.</li>
       </ul>
@@ -1303,6 +1350,9 @@
 </div>
 
 <script src="mp4.js"></script>
+<script src="mkv.js"></script>
+<script src="ogg.js"></script>
+<script src="gif.js"></script>
 <script src="meta.js"></script>
 <script src="render.js"></script>
 <script src="project.js"></script>

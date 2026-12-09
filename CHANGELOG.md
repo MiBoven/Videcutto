@@ -1,5 +1,12 @@
 # Changelog
 
+### 0.18.0 — 2026-12-09 — More formats and frame rates
+- Export formats: MP4, MOV, MKV, WebM, GIF (no sound, max. 60 s, own size/frame rate/loop), MP3 and OGG (sound only)
+- Codecs follow the format: H.264, HEVC, VP9, AV1, VP8 (VP9/AV1 are encoded by the processor — slower; more parts at once)
+- MOV without AAC in the browser stores the sound uncompressed
+- Frame rates 10–60 fps incl. 23.976 / 29.97 / 59.94 (NTSC) and 25 / 50 (PAL), also in Batch convert
+- MP3 uses lamejs (LGPL, `vendor/`), loaded only when needed — the first third-party code in Videcutto
+
 ### 0.17.0 — 2026-12-09 — Mark an area
 - New *Mark* tool: drag in the time ruler to mark an area, across all tracks or — tap a track inside it — only one track
 - Right-click or long-press the area: export just this area, make it a clip of its own, copy, cut out, or copy it to a new track

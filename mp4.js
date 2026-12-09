@@ -803,10 +803,13 @@
     /**
      * @param {object} opts
      *   video: { codec: 'avc'|'hevc', width, height, description }
-     *   audio: { codec: 'aac'|'opus', sampleRate, channels, description } | null
+     *   audio: { codec: 'aac'|'opus'|'pcm', sampleRate, channels, description } | null
+     *          ('pcm': 16-bit little-endian interleaved blocks, for QuickTime)
+     *   qt:    true for a QuickTime .mov (brand "qt  ")
      */
     constructor(opts) {
       this.tracks = [];
+      this.qt = !!opts.qt;
       this.meta = opts.meta || null; // see readMeta()
       if (opts.video) {
         this.tracks.push({ kind: 'video', id: 1, timescale: 90000, cfg: opts.video, samples: [] });
@@ -839,6 +842,15 @@
       const ts = t.timescale;
       const s = t.samples;
       const n = s.length;
+      if (t.cfg.codec === 'pcm') {
+        // Uncompressed: every block holds many samples of 1 tick each (4 bytes: 16-bit stereo).
+        const frames = s.map((x) => x.size / (2 * t.cfg.channels));
+        const dtsT = [];
+        let acc = 0;
+        for (const f of frames) { dtsT.push(acc); acc += f; }
+        t.prep = { pcm: true, frames, ptsT: dtsT, dtsT, durT: frames, ctts: frames.map(() => 0), shift: 0, needCtts: false, mediaStart: 0, mediaDuration: acc };
+        return;
+      }
       const ptsT = s.map((x) => Math.round(x.pts * ts));
       const sorted = ptsT.slice().sort((a, b) => a - b);
       let shift = 0;
@@ -858,6 +870,7 @@
     _sampleEntry(t) {
       const c = t.cfg;
       if (c.rawEntry) return c.rawEntry; // lossless passthrough
+      if (t.kind === 'video' && (c.codec === 'vp9' || c.codec === 'av1')) throw new Error('MP4 here holds H.264/HEVC only');
       if (t.kind === 'video') {
         const w = new Writer();
         w.zeros(6); w.u16(1); // reserved + data_reference_index
@@ -874,6 +887,7 @@
       w.zeros(8);
       w.u16(c.channels); w.u16(16); w.u16(0); w.u16(0);
       w.u32((c.codec === 'opus' ? 48000 : c.sampleRate) * 65536 >>> 0);
+      if (c.codec === 'pcm') return box('sowt', w.toU8());
       if (c.codec === 'opus') {
         // dOps (big-endian). Pre-skip from OpusHead if the encoder provided it.
         let preSkip = 312;
@@ -933,7 +947,8 @@
       const stsd = fullBox('stsd', 0, 0, (w) => { w.u32(1); w.bytes(this._sampleEntry(t)); });
       // stts (run-length)
       const sttsRuns = [];
-      for (const d of p.durT) {
+      if (p.pcm) sttsRuns.push([p.mediaDuration, 1]);
+      else for (const d of p.durT) {
         const last = sttsRuns[sttsRuns.length - 1];
         if (last && last[1] === d) last[0]++; else sttsRuns.push([1, d]);
       }
@@ -959,7 +974,8 @@
         if (!last || last[1] !== ch.count) stscRuns.push([i + 1, ch.count]);
       });
       parts.push(fullBox('stsc', 0, 0, (w) => { w.u32(stscRuns.length); for (const [f, c] of stscRuns) { w.u32(f); w.u32(c); w.u32(1); } }));
-      parts.push(fullBox('stsz', 0, 0, (w) => { w.u32(0); w.u32(t.samples.length); for (const s of t.samples) w.u32(s.size); }));
+      if (p.pcm) parts.push(fullBox('stsz', 0, 0, (w) => { w.u32(2 * t.cfg.channels); w.u32(p.mediaDuration); }));
+      else parts.push(fullBox('stsz', 0, 0, (w) => { w.u32(0); w.u32(t.samples.length); for (const s of t.samples) w.u32(s.size); }));
       parts.push(fullBox('co64', 0, 0, (w) => { w.u32(chunkOffsets.length); for (const o of chunkOffsets) w.u64(o); }));
       const stbl = box('stbl', ...parts);
       const minf = box('minf', mhd, dinf, stbl);
@@ -978,14 +994,16 @@
       for (const t of tracks) {
         t.chunks = [];
         let cur = null;
+        const pcm = t.prep.pcm;
         t.samples.forEach((s, i) => {
           const time = t.prep.dtsT[i] / t.timescale;
-          if (!cur || time - cur.time >= 0.5) {
-            cur = { track: t, time, first: i, count: 0, size: 0 };
+          if (!cur || pcm || time - cur.time >= 0.5) {
+            cur = { track: t, time, first: i, count: 0, items: 0, size: 0 };
             t.chunks.push(cur);
             chunkList.push(cur);
           }
-          cur.count++;
+          cur.count += pcm ? t.prep.frames[i] : 1; // samples in the chunk (PCM: one per tick)
+          cur.items++;
           cur.size += s.size;
         });
       }
@@ -1006,7 +1024,8 @@
         return box('moov', mvhd, ...traks, ...(this.meta ? metaBoxes(this.meta) : []));
       };
 
-      const ftyp = box('ftyp', (() => { const w = new Writer(); w.str('isom'); w.u32(0x200); w.str('isom'); w.str('iso2'); w.str(this.video && this.video.cfg.codec === 'hevc' ? 'hvc1' : 'avc1'); w.str('mp41'); return w.toU8(); })());
+      const ftyp = this.qt ? box('ftyp', (() => { const w = new Writer(); w.str('qt  '); w.u32(0x200); w.str('qt  '); return w.toU8(); })())
+        : box('ftyp', (() => { const w = new Writer(); w.str('isom'); w.u32(0x200); w.str('isom'); w.str('iso2'); w.str(this.video && this.video.cfg.codec === 'hevc' ? 'hvc1' : 'avc1'); w.str('mp41'); return w.toU8(); })());
 
       // First pass to learn moov size (co64 entries are fixed-width).
       const placeholder = buildMoov((t) => new Array(t.chunks.length).fill(0));
@@ -1024,14 +1043,14 @@
       header.set(ftyp, 0); header.set(moov, ftyp.length); header.set(hw.toU8(), ftyp.length + moov.length);
       const order = [];
       for (const c of chunkList) {
-        for (let i = c.first; i < c.first + c.count; i++) order.push(c.track.samples[i]);
+        for (let i = c.first; i < c.first + c.items; i++) order.push(c.track.samples[i]);
       }
       return { header, order };
     }
 
     finalize() {
       const { header, order } = this.layout();
-      return new Blob([header, ...order.map((s) => s.data)], { type: 'video/mp4' });
+      return new Blob([header, ...order.map((s) => s.data)], { type: this.qt ? 'video/quicktime' : 'video/mp4' });
     }
   }
 

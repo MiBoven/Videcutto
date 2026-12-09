@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.17.0';
+  const VERSION = '0.18.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -3137,7 +3137,7 @@
     // "Marked area" needs a marked area.
     $('scopeToggle').querySelector('[data-scope="marked"]').disabled = !mark;
     if (!mark && exportState.scope === 'marked') { exportState.scope = 'all'; syncExportUI(); updateEstimate(); }
-    $('exportBtn').disabled = !exportClips().length || exporting;
+    $('exportBtn').disabled = !exportClips().length || exporting || !!exportBlocked();
     if (exportState.scope === 'selected') updateEstimate();
     updateClipPanel();
   }
@@ -6223,11 +6223,12 @@
   // Export
   // ---------------------------------------------------------------------------
   // File names that work on Windows, macOS, Linux, Android (FAT/exFAT) and iOS.
+  const EXT_RE = /\.(mp4|mov|mkv|webm|gif|mp3|ogg)$/i;
   function cleanFileName(n) {
     let s = String(n || '').normalize('NFC')
       .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_')   // forbidden on Windows/FAT (/ and : on macOS too)
       .replace(/\s+/g, ' ').trim()
-      .replace(/\.mp4$/i, '')
+      .replace(EXT_RE, '')
       .replace(/^[.\s]+/, '')                       // leading dot = hidden file on macOS/Linux
       .replace(/[.\s]+$/, '');                      // trailing dots/spaces aren't allowed on Windows
     if (s.length > 120) s = s.slice(0, 120).replace(/[.\s]+$/, '');
@@ -6257,14 +6258,16 @@
     const short = Math.min(out.width, out.height);
     const sd = src ? Render.displaySize(src) : null;
     const t = {
-      res: `${short}p`, quality: qualityToken(), fps: `${out.fps}fps`,
+      res: `${short}p`, quality: qualityToken(), fps: `${+out.fps.toFixed(3)}fps`,
       bitrate: `${(out.bitrate / 1e6).toFixed(1).replace(/\.0$/, '')}mbps`, dims: `${out.width}x${out.height}`,
-      codec: exportState.codec === 'hevc' ? 'hevc' : 'h264',
+      codec: { hevc: 'hevc', vp8: 'vp8', vp9: 'vp9', av1: 'av1' }[curCodec()] || 'h264',
     };
     const changed = [];
+    const f = expFormat();
+    if (isAudioOnlyFmt(f)) return { t, changed: [t.quality], src, out };
     if (!sd || Math.abs(Math.min(sd.w, sd.h) - short) > 2) changed.push(t.res);
-    changed.push(t.quality); // re-encoded with these settings
-    if (!src || Math.round(src.frameRate || 30) !== out.fps) changed.push(t.fps);
+    if (f !== 'gif') changed.push(t.quality); // re-encoded with these settings
+    if (!src || Math.abs((src.frameRate || 30) - out.fps) > 0.01) changed.push(t.fps);
     return { t, changed, src, out };
   }
   const projectBase = () => cleanFileName(projectName) || 'video';
@@ -6300,11 +6303,11 @@
     if (document.activeElement !== $('fileNameInput')) $('fileNameInput').value = rawName();
     const raw = rawName();
     $('fileNamePreview').hidden = !/[*#$]/.test(raw);
-    $('fileNamePreview').textContent = '→ ' + exportFileName() + '.mp4';
+    $('fileNamePreview').textContent = '→ ' + exportFileName() + '.' + fmtInfo().ext;
     fillNameOptions();
   }
   // Keep placeholders; everything else that isn't allowed in file names is replaced later.
-  const cleanPattern = (v) => String(v || '').replace(/[\x00-\x1f\x7f<>:"/\\|?]+/g, '_').replace(/\.mp4$/i, '').trim().slice(0, 160);
+  const cleanPattern = (v) => String(v || '').replace(/[\x00-\x1f\x7f<>:"/\\|?]+/g, '_').replace(EXT_RE, '').trim().slice(0, 160);
   $('fileNameInput').addEventListener('change', (e) => {
     const v = cleanPattern(e.target.value);
     exportName = v && v !== autoName() ? v : '';
@@ -6315,7 +6318,7 @@
   $('fileNameInput').addEventListener('input', (e) => {
     const v = e.target.value;
     $('fileNamePreview').hidden = !/[*#$]/.test(v);
-    $('fileNamePreview').textContent = '→ ' + (cleanFileName(expandName(cleanPattern(v))) || 'video') + '.mp4';
+    $('fileNamePreview').textContent = '→ ' + (cleanFileName(expandName(cleanPattern(v))) || 'video') + '.' + fmtInfo().ext;
   });
   // The ▾ menu next to the name: whole names, parts to add, placeholders.
   // The ▾ box next to the name: whole names, tags to add, placeholders.
@@ -6593,8 +6596,45 @@
   $('metaDone').addEventListener('click', closeMeta);
   $('metaModal').addEventListener('click', (e) => { if (e.target.id === 'metaModal') closeMeta(); });
 
-  const exportDefaults = () => ({ scope: 'all', res: '1080', resW: 1920, resH: 1080, quality: 'standard', bitrateMbps: 5, targetMB: 25, lockRes: false, fps: '30', codec: 'avc' });
+  const exportDefaults = () => ({ scope: 'all', res: '1080', resW: 1920, resH: 1080, quality: 'standard', bitrateMbps: 5, targetMB: 25, lockRes: false, fps: '30', codec: 'avc', format: 'mp4', codecs: {}, gifSize: '480', gifFps: '15', gifLoop: true });
   let exportState = Object.assign(exportDefaults(), store.get('export2', {}));
+  if (!exportState.codecs || typeof exportState.codecs !== 'object') exportState.codecs = {};
+  if (!exportState.codecs.mp4) exportState.codecs.mp4 = exportState.codec || 'avc';
+
+  // Formats: file extension, type, name. The codecs each can hold come from Render.FORMATS.
+  const FORMAT_INFO = {
+    mp4: { ext: 'mp4', mime: 'video/mp4', name: 'MP4' }, mov: { ext: 'mov', mime: 'video/quicktime', name: 'MOV' },
+    mkv: { ext: 'mkv', mime: 'video/x-matroska', name: 'MKV' }, webm: { ext: 'webm', mime: 'video/webm', name: 'WebM' },
+    gif: { ext: 'gif', mime: 'image/gif', name: 'GIF' }, mp3: { ext: 'mp3', mime: 'audio/mpeg', name: 'MP3' }, ogg: { ext: 'ogg', mime: 'audio/ogg', name: 'OGG' },
+  };
+  const expFormat = () => (FORMAT_INFO[exportState.format] ? exportState.format : 'mp4');
+  const fmtInfo = (f = expFormat()) => FORMAT_INFO[f];
+  const isAudioOnlyFmt = (f = expFormat()) => f === 'mp3' || f === 'ogg';
+  const CODEC_LABELS = { avc: 'H.264 · universal', hevc: 'H.265 (HEVC) · smaller, newer devices', vp9: 'VP9 · open, good quality', av1: 'AV1 · smallest file, slowest', vp8: 'VP8 · older, fast' };
+  const CODEC_NAMES = { avc: 'H.264', hevc: 'H.265', vp8: 'VP8', vp9: 'VP9', av1: 'AV1', gif: 'GIF' };
+  const encAvail = { avc: true }; // which video codecs this browser can encode (filled at start)
+  // The codec for the current format: the user's choice for it, if it can be encoded here.
+  function curCodec(f = expFormat()) {
+    const list = Render.FORMATS[f].video;
+    if (!list.length || f === 'gif') return null;
+    const want = exportState.codecs[f];
+    if (list.includes(want) && encAvail[want] !== false) return want;
+    return list.find((c) => encAvail[c] !== false) || list[0];
+  }
+  function syncCodecOptions() {
+    const list = Render.FORMATS[expFormat()].video.filter((c) => c !== 'gif');
+    const sel = $('codecSel');
+    sel.replaceChildren(...list.map((c) => Object.assign(document.createElement('option'), { value: c, disabled: encAvail[c] === false, textContent: CODEC_LABELS[c] + (encAvail[c] === false ? ' — not supported here' : '') })));
+    const c = curCodec();
+    if (c) sel.value = c;
+  }
+  // Something that stops the export (shown in the estimate line), or ''.
+  function exportBlocked() {
+    const f = expFormat();
+    if (f === 'gif' && exportDuration() > Render.GIF_MAX + 0.05) return `A GIF can be at most ${Render.GIF_MAX} seconds long — this is ${fmtTime(exportDuration(), false)}. Mark a shorter area (Mark in the toolbar) or select one clip.`;
+    if (isAudioOnlyFmt(f) && exportClips().length && !exportClips().some(audibleClip)) return 'There is no sound to export — all clips are muted or have no sound.';
+    return '';
+  }
 
   function resolutionOptions() {
     const a = canvasAspect();
@@ -6640,11 +6680,16 @@
   }
 
   function getExportSettings() {
-    const d = outputDims();
+    const f = expFormat(), gif = f === 'gif';
+    let d = outputDims();
+    if (gif) { // the longer side gets the GIF size
+      const L = Number(exportState.gifSize) || 480, a = canvasAspect();
+      d = a >= 1 ? { w: even(L), h: even(L / a) } : { w: even(L * a), h: even(L) };
+    }
     return {
-      width: d.w, height: d.h,
-      quality: exportState.quality, bitrateMbps: exportState.bitrateMbps, targetMB: exportState.targetMB, lockRes: exportState.lockRes,
-      fps: exportState.fps, codec: exportState.codec, muteAll,
+      width: d.w, height: d.h, format: f, gifLoop: exportState.gifLoop !== false,
+      quality: gif ? 'standard' : exportState.quality, bitrateMbps: exportState.bitrateMbps, targetMB: exportState.targetMB, lockRes: exportState.lockRes,
+      fps: gif ? exportState.gifFps || '15' : exportState.fps, codec: curCodec(), muteAll,
       fit: canvasState.bg === 'blur' ? 'blur' : 'bars', bg: canvasState.bgColor,
       meta: exportMeta(),
     };
@@ -6656,21 +6701,43 @@
     $('bitrateMbps').value = exportState.bitrateMbps;
     $('targetMB').value = exportState.targetMB;
     $('lockRes').checked = !!exportState.lockRes;
-    $('fpsSel').value = exportState.fps;
-    if (!$('codecSel').querySelector(`option[value="${exportState.codec}"]`).disabled) $('codecSel').value = exportState.codec;
+    if ($('fpsSel').querySelector(`option[value="${exportState.fps}"]`)) $('fpsSel').value = exportState.fps;
+    const f = expFormat(), gif = f === 'gif', audioOnly = isAudioOnlyFmt(f);
+    $('formatSel').value = f;
+    syncCodecOptions();
+    $('gifSize').value = exportState.gifSize;
+    $('gifFps').value = exportState.gifFps;
+    $('gifLoop').checked = exportState.gifLoop !== false;
+    if (audioOnly && exportState.quality === 'custom') { exportState.quality = 'standard'; $('qualitySel').value = 'standard'; }
+    $('qualitySel').querySelector('option[value="custom"]').disabled = audioOnly;
     $('scopeToggle').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.scope === exportState.scope));
     syncFileName();
     syncMetaUI();
-    $('bitrateField').hidden = exportState.quality !== 'custom';
-    $('targetField').hidden = exportState.quality !== 'target';
-    $('lockResField').hidden = exportState.quality !== 'target';
+    $('bitrateField').hidden = exportState.quality !== 'custom' || gif || audioOnly;
+    $('targetField').hidden = exportState.quality !== 'target' || gif;
+    $('lockResField').hidden = exportState.quality !== 'target' || gif || audioOnly;
+    for (const id of ['gifSizeField', 'gifFpsField', 'gifLoopField']) $(id).hidden = !gif;
+    for (const id of ['resField', 'fpsField', 'codecField']) $(id).hidden = gif || audioOnly;
+    if (gif || audioOnly) $('resCustomField').hidden = true;
+    $('qualityField').hidden = gif;
+    // Recording date, place … can only be written into MP4/MOV.
+    $('metaField').hidden = f !== 'mp4' && f !== 'mov';
+    if ($('metaField').hidden) $('metaInfo').hidden = true;
+    $('fileExt').textContent = '.' + fmtInfo().ext;
+    const verb = gif ? 'Create GIF' : audioOnly ? 'Create sound file' : 'Create video';
+    $('exportTitle').textContent = verb;
+    if (!exporting) $('exportBtn').textContent = verb;
     updateQualityLabels();
   }
 
   function updateQualityLabels() {
     const d = outputDims();
-    const fps = Number(exportState.fps) || 30;
+    const fps = Render.fpsValue(exportState.fps);
     const names = { small: 'Small', standard: 'Standard', high: 'High' };
+    if (isAudioOnlyFmt()) {
+      for (const q of Object.keys(names)) $('qualitySel').querySelector(`option[value="${q}"]`).textContent = `${names[q]} · ${{ small: 96, standard: 160, high: 256 }[q]} kbit/s`;
+      return;
+    }
     for (const q of Object.keys(names)) {
       const o = $('qualitySel').querySelector(`option[value="${q}"]`);
       o.textContent = `${names[q]} · ≈ ${(Render.presetBitrate(q, d.w, d.h, fps) / 1e6).toFixed(1)} Mbit/s`;
@@ -6683,13 +6750,21 @@
     exportState.targetMB = clamp(parseFloat($('targetMB').value) || 25, 0.2, 100000);
     exportState.lockRes = $('lockRes').checked;
     exportState.fps = $('fpsSel').value;
-    exportState.codec = $('codecSel').value;
+    const fmtChanged = $('formatSel').value !== exportState.format;
+    if (!fmtChanged && $('codecSel').value) {
+      exportState.codecs[expFormat()] = $('codecSel').value;
+      if (expFormat() === 'mp4') exportState.codec = $('codecSel').value;
+    }
+    exportState.format = $('formatSel').value;
+    exportState.gifSize = $('gifSize').value;
+    exportState.gifFps = $('gifFps').value;
+    exportState.gifLoop = $('gifLoop').checked;
     store.set('export2', exportState);
     syncExportUI();
     updateEstimate();
     scheduleSave();
   }
-  ['qualitySel', 'bitrateMbps', 'targetMB', 'lockRes', 'fpsSel', 'codecSel'].forEach((id) => $(id).addEventListener('change', onExportChange));
+  ['qualitySel', 'bitrateMbps', 'targetMB', 'lockRes', 'fpsSel', 'codecSel', 'formatSel', 'gifSize', 'gifFps', 'gifLoop'].forEach((id) => $(id).addEventListener('change', onExportChange));
   $('scopeToggle').addEventListener('click', (e) => {
     const b = e.target.closest('.seg-btn');
     if (!b) return;
@@ -6721,18 +6796,13 @@
     onExportChange();
   });
 
-  Render.canEncodeHevc().then((ok) => {
-    if (ok) { const bo = $('bCodecSel').querySelector('option[value="hevc"]'); bo.disabled = false; bo.textContent = 'H.265 (HEVC) · smaller'; }
-    const opt = $('codecSel').querySelector('option[value="hevc"]');
-    if (ok) {
-      opt.disabled = false;
-      opt.textContent = 'H.265 (HEVC) · smaller, newer devices';
-      if (exportState.codec === 'hevc') $('codecSel').value = 'hevc';
-    } else if (exportState.codec === 'hevc') {
-      exportState.codec = 'avc';
-      $('codecSel').value = 'avc';
-    }
-  });
+  for (const c of ['hevc', 'vp9', 'av1', 'vp8']) {
+    Render.canEncodeVideo(c).then((ok) => {
+      encAvail[c] = ok;
+      if (c === 'hevc' && ok) { const bo = $('bCodecSel').querySelector('option[value="hevc"]'); bo.disabled = false; bo.textContent = 'H.265 (HEVC) · smaller'; }
+      syncCodecOptions();
+    });
+  }
 
   // Clips that go into the export: the whole timeline, the marked area (the parts
   // of the clips inside it) or only the selected clip.
@@ -6769,17 +6839,27 @@
     const dur = exportDuration();
     const out = Render.computeOutput(s, used, dur);
     const withAudio = list.some(audibleClip);
-    const est = Render.estimateSize(out, dur, withAudio);
+    const f = expFormat(), gif = f === 'gif', audioOnly = isAudioOnlyFmt(f);
+    const est = Render.estimateSize(out, dur, withAudio, f);
     const srcBytes = sourceBytes();
     const visual = used.filter((x) => x.kind !== 'audio');
-    const onlyVideos = visual.length && visual.every((x) => x.kind === 'video');
-    let html = `${out.width}×${out.height} · ${out.fps} fps · ${(out.bitrate / 1e6).toFixed(1)} Mbit/s · ${fmtTime(dur, false)}<br>` +
-      `Estimated size: <strong>≈ ${fmtSize(est)}</strong>` + (srcBytes ? ` (source videos ≈ ${fmtSize(srcBytes)})` : '');
+    const onlyVideos = !gif && !audioOnly && visual.length && visual.every((x) => x.kind === 'video');
+    const fpsTxt = +out.fps.toFixed(3);
+    let html = (audioOnly ? `${fmtInfo().name} · ${Math.round(out.audioBitrate / 1000)} kbit/s · ${fmtTime(dur, false)}<br>`
+      : gif ? `${out.width}×${out.height} · ${fpsTxt} fps · ${fmtTime(dur, false)}<br>`
+      : `${out.width}×${out.height} · ${fpsTxt} fps · ${(out.bitrate / 1e6).toFixed(1)} Mbit/s · ${fmtTime(dur, false)}<br>`) +
+      `Estimated size: <strong>≈ ${fmtSize(est)}</strong>` + (gif ? ' (GIFs vary a lot — the more moves, the bigger)' : srcBytes && !audioOnly ? ` (source videos ≈ ${fmtSize(srcBytes)})` : '');
+    const blocked = exportBlocked();
+    if (blocked) html += `<span class="warn-line">${blocked}</span>`;
+    if (!blocked && gif && withAudio) html += '<span class="hint-line">GIFs have no sound.</span>';
+    const c = curCodec();
+    if (c === 'vp9' || c === 'av1' || c === 'vp8') html += `<span class="hint-line">${CODEC_NAMES[c]} is usually encoded by the processor, not the graphics card — this takes clearly longer than H.264.</span>`;
     if (out.tooSmall && est > exportState.targetMB * 1e6 * 1.05) html += `<span class="warn-line">${exportState.targetMB} MB is too small for ${fmtTime(dur, false)} of video — the file will be about ${fmtSize(est)}. Shorten the video for a smaller file.</span>`;
     if (out.scaled) html += `<span class="warn-line">Exported as ${out.width}×${out.height} — at this file size, a smaller picture looks better than a blocky one. Tick "Keep resolution" to prevent this.</span>`;
     if (onlyVideos && est >= srcBytes * 0.9) html += '<span class="warn-line">This video is already strongly compressed — exporting won\'t make it noticeably smaller.</span>';
     else if (out.capped) html += '<span class="hint-line">Bitrate limited so the file doesn\'t get bigger than the source.</span>';
     $('estimate').innerHTML = html;
+    $('exportBtn').disabled = !list.length || exporting || !!blocked;
   }
 
   let abortCtl = null;
@@ -6919,10 +6999,17 @@
   $('fileNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
   $('cancelExportBtn').addEventListener('click', () => { if (abortCtl) abortCtl.abort(); });
 
+  function resultInfo(r, fi) {
+    const sound = { aac: 'AAC', opus: 'Opus', pcm: 'uncompressed sound', mp3: 'MP3' }[r.audioCodec];
+    if (r.format === 'mp3' || r.format === 'ogg') return `${fi.name} · ${sound} · ${Math.round(r.out.audioBitrate / 1000)} kbit/s`;
+    if (r.format === 'gif') return `${r.out.width}×${r.out.height} · GIF · ${+r.out.fps.toFixed(3)} fps · ${$('gifLoop').checked ? 'loops' : 'plays once'}`;
+    return `${r.out.width}×${r.out.height} · ${fi.name} · ${CODEC_NAMES[r.videoCodec] || 'H.264'} · ${+r.out.fps.toFixed(3)} fps · ${sound || 'no sound'}`;
+  }
   function showResult(r, onlyClip) {
     if (resultUrl) URL.revokeObjectURL(resultUrl);
-    const name = `${fileNameAtStart || exportFileName()}.mp4`;
-    resultFile = new File([r.blob], name, { type: 'video/mp4' });
+    const fi = FORMAT_INFO[r.format] || FORMAT_INFO.mp4;
+    const name = `${fileNameAtStart || exportFileName()}.${fi.ext}`;
+    resultFile = new File([r.blob], name, { type: fi.mime });
     resultUrl = URL.createObjectURL(resultFile);
     const link = $('downloadLink');
     link.href = resultUrl;
@@ -6932,8 +7019,8 @@
     const saving = before ? Math.round((1 - after / before) * 100) : 0;
     $('resultSizes').innerHTML = (before ? `Done! ${fmtSize(before)} → <strong>${fmtSize(after)}</strong>` : `Done! <strong>${fmtSize(after)}</strong>`) +
       (saving > 0 ? ` <span class="saving">−${saving}%</span>` : '') +
-      `<br><span class="hint">${r.out.width}×${r.out.height} · ${r.videoCodec === 'hevc' ? 'H.265' : 'H.264'}${r.audioCodec ? ' · ' + (r.audioCodec === 'aac' ? 'AAC' : 'Opus') : ' · no sound'}</span>`;
-    const onlyVideos = usedSources().every((x) => x.kind === 'video');
+      `<br><span class="hint">${resultInfo(r, fi)}</span>`;
+    const onlyVideos = r.format !== 'gif' && r.format !== 'mp3' && r.format !== 'ogg' && usedSources().every((x) => x.kind === 'video');
     if (before && onlyVideos && after >= before * 0.95) r.warnings.push('The source was already strongly compressed, so the file didn\'t get noticeably smaller.');
     const ul = $('resultWarnings');
     ul.replaceChildren(...r.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; }));
@@ -6980,13 +7067,13 @@
     const d = Render.displaySize(src);
     const short = Math.min(out.width, out.height);
     const q = st.quality === 'custom' ? `${st.bitrateMbps}mbps` : st.quality === 'target' ? `${st.targetMB}mb` : st.quality;
-    const t = { res: `${short}p`, quality: q, fps: `${out.fps}fps`, bitrate: `${(out.bitrate / 1e6).toFixed(1).replace(/\.0$/, '')}mbps`, dims: `${out.width}x${out.height}`, codec: st.codec === 'hevc' ? 'hevc' : 'h264' };
+    const t = { res: `${short}p`, quality: q, fps: `${+out.fps.toFixed(3)}fps`, bitrate: `${(out.bitrate / 1e6).toFixed(1).replace(/\.0$/, '')}mbps`, dims: `${out.width}x${out.height}`, codec: st.codec === 'hevc' ? 'hevc' : 'h264' };
     const base = cleanFileName(baseName(src.name)) || 'video';
     if (!batch.name) {
       const changed = [];
       if (Math.abs(Math.min(d.w, d.h) - short) > 2) changed.push(t.res);
       changed.push(t.quality);
-      if (Math.round(src.frameRate || 30) !== out.fps) changed.push(t.fps);
+      if (Math.abs((src.frameRate || 30) - out.fps) > 0.01) changed.push(t.fps);
       return [base, ...changed].join('_');
     }
     return cleanFileName(expandName(batch.name, n, { src, base, t, out, dateParts: dateParts(src.fileMeta, src.origLastModified) })) || 'video';

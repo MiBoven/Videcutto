@@ -1,0 +1,106 @@
+/*
+ * Videcutto — Ogg Opus writer (RFC 7845, no dependencies).
+ *
+ * OGG.OpusMuxer takes Opus packets from WebCodecs' AudioEncoder and writes an
+ * .ogg file: page 1 OpusHead, page 2 OpusTags, then the audio in pages of
+ * about one second.
+ */
+(function (global) {
+  'use strict';
+
+  const te = new TextEncoder();
+  const CRC = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let r = i << 24;
+      for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1;
+      t[i] = r >>> 0;
+    }
+    return t;
+  })();
+  function crc32(parts) {
+    let c = 0;
+    for (const p of parts) for (let i = 0; i < p.length; i++) c = ((c << 8) ^ CRC[((c >>> 24) ^ p[i]) & 255]) >>> 0;
+    return c >>> 0;
+  }
+
+  class OpusMuxer {
+    /** @param {object} opts { channels, sampleRate (of the input, for the header), vendor } */
+    constructor(opts) {
+      this.channels = opts.channels || 2;
+      this.inputRate = opts.sampleRate || 48000;
+      this.packets = []; // { data, samples }
+      this.head = null;
+      this.serial = (Math.random() * 0xffffffff) >>> 0;
+    }
+    addAudio(data, pts, dur, description) {
+      if (description && !this.head) {
+        const d = new Uint8Array(description);
+        if (d.length >= 19 && String.fromCharCode(...d.subarray(0, 8)) === 'OpusHead') this.head = d;
+      }
+      this.packets.push({ data, samples: Math.max(0, Math.round((dur || 0.02) * 48000)) });
+    }
+    _opusHead() {
+      if (this.head) return this.head;
+      const b = new Uint8Array(19);
+      b.set(te.encode('OpusHead'));
+      const v = new DataView(b.buffer);
+      b[8] = 1; b[9] = this.channels; v.setUint16(10, 312, true); v.setUint32(12, this.inputRate, true); v.setInt16(16, 0, true); b[18] = 0;
+      return b;
+    }
+    _page(packets, granule, flags, seq) {
+      // Lacing: every packet is split into 255-byte segments plus a final shorter one.
+      const lacing = [];
+      for (const p of packets) {
+        let n = p.length;
+        while (n >= 255) { lacing.push(255); n -= 255; }
+        lacing.push(n);
+      }
+      const h = new Uint8Array(27 + lacing.length);
+      const v = new DataView(h.buffer);
+      h.set(te.encode('OggS'));
+      h[4] = 0; h[5] = flags;
+      v.setBigInt64(6, BigInt(granule), true);
+      v.setUint32(14, this.serial, true);
+      v.setUint32(18, seq, true);
+      h[26] = lacing.length;
+      h.set(lacing, 27);
+      v.setUint32(22, crc32([h, ...packets]), true);
+      return [h, ...packets];
+    }
+    /** @param {number} duration seconds of real sound (trims the encoder's padding at the end) */
+    finalize(duration) {
+      const head = this._opusHead();
+      const preSkip = head[10] | (head[11] << 8);
+      const vendor = te.encode('Videcutto');
+      const tags = new Uint8Array(8 + 4 + vendor.length + 4);
+      tags.set(te.encode('OpusTags'));
+      new DataView(tags.buffer).setUint32(8, vendor.length, true);
+      tags.set(vendor, 12);
+      const out = [];
+      let seq = 0;
+      out.push(...this._page([head], 0, 0x02, seq++));
+      out.push(...this._page([tags], 0, 0, seq++));
+      const total = this.packets.reduce((s, p) => s + p.samples, 0);
+      const end = duration ? Math.min(total, Math.round(duration * 48000)) + preSkip : total + preSkip;
+      let page = [], segs = 0, samples = 0, pageSamples = 0;
+      const flush = (last) => {
+        if (!page.length) return;
+        const g = last ? end : Math.min(end, preSkip + samples);
+        out.push(...this._page(page, g, last ? 0x04 : 0, seq++));
+        page = []; segs = 0; pageSamples = 0;
+      };
+      this.packets.forEach((p, i) => {
+        const need = Math.floor(p.data.length / 255) + 1;
+        if (segs + need > 255 || pageSamples >= 48000) flush(false);
+        page.push(p.data); segs += need;
+        samples += p.samples; pageSamples += p.samples;
+        if (i === this.packets.length - 1) flush(true);
+      });
+      if (!this.packets.length) out.push(...this._page([], end, 0x04, seq++));
+      return new Blob(out, { type: 'audio/ogg' });
+    }
+  }
+
+  global.OGG = { OpusMuxer };
+})(typeof window !== 'undefined' ? window : globalThis);

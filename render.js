@@ -42,12 +42,38 @@
    * @param sources  all sources used on the timeline (videos and images)
    * @param duration timeline duration in seconds
    */
+  // Frame rates: '23.976' / '29.97' / '59.94' are the exact NTSC rates (24000/1001 …).
+  const NTSC = { '23.976': 24000 / 1001, '29.97': 30000 / 1001, '59.94': 60000 / 1001 };
+  const fpsValue = (v) => NTSC[v] || Number(v) || 30;
+
+  // Export formats: container, the video codecs it can hold (first = default), audio.
+  const FORMATS = {
+    mp4: { video: ['avc', 'hevc'], audio: ['aac', 'opus'] },
+    mov: { video: ['avc', 'hevc'], audio: ['aac', 'pcm'] },
+    mkv: { video: ['avc', 'hevc', 'vp9', 'av1'], audio: ['aac', 'opus'] },
+    webm: { video: ['vp9', 'av1', 'vp8'], audio: ['opus'] },
+    gif: { video: ['gif'], audio: [] },
+    mp3: { video: [], audio: ['mp3'] },
+    ogg: { video: [], audio: ['opus'] },
+  };
+  const GIF_MAX = 60; // seconds
+  // Sound-only exports: bitrate from the quality setting.
+  function audioOnlyBitrate(settings, duration) {
+    const q = settings.quality;
+    let b = q === 'small' ? 96_000 : q === 'high' ? 256_000 : 160_000;
+    if (q === 'custom') b = (settings.bitrateMbps || 0.16) * 1e6;
+    if (q === 'target') b = ((Math.max(0.2, settings.targetMB || 25) * 8e6 * 0.97) / Math.max(0.5, duration));
+    const steps = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].map((k) => k * 1000);
+    if (settings.format === 'mp3') return steps.filter((x) => x <= b).pop() || 32_000; // MP3 knows fixed rates only
+    return Math.round(Math.min(256_000, Math.max(32_000, b)));
+  }
+
   function computeOutput(settings, sources, duration) {
     const vids = sources.filter(isVideo);
     const maxFps = vids.length ? Math.max(...vids.map((s) => s.frameRate || 30)) : 30;
     let fps;
     if (settings.fps === 'original') fps = Math.min(60, Math.round(maxFps));
-    else fps = Number(settings.fps) || 30;
+    else fps = fpsValue(settings.fps);
     // Don't invent frames the sources don't have (stills are fine at any rate).
     if (vids.length && settings.fps !== 'original') fps = Math.min(fps, Math.max(24, Math.round(maxFps)));
 
@@ -99,11 +125,17 @@
     const srcAudio = Math.max(0, ...vids.map((s) => s.audioBitrate || 0));
     if (srcAudio > 0 && !sources.some((x) => x.kind === 'audio')) audioBitrate = Math.min(audioBitrate, Math.max(64_000, Math.ceil(srcAudio / 32_000) * 32_000));
 
+    const fmt = settings.format || 'mp4';
+    if (fmt === 'mp3' || fmt === 'ogg') { audioBitrate = audioOnlyBitrate(settings, duration); bitrate = 0; tooSmall = false; scaled = false; capped = false; }
+    if (fmt === 'gif') { bitrate = 0; audioBitrate = 0; tooSmall = false; capped = false; }
     return { width: w, height: h, fps, bitrate, audioBitrate, capped, scaled, tooSmall };
   }
 
-  function estimateSize(out, duration, withAudio) {
-    return ((out.bitrate + (withAudio ? out.audioBitrate : 0)) * duration) / 8 * 1.02;
+  function estimateSize(out, duration, withAudio, format) {
+    if (format === 'gif') return out.width * out.height * out.fps * duration * 0.12; // very rough: depends on how much moves
+    if (format === 'mp3' || format === 'ogg') return (out.audioBitrate * duration) / 8 * 1.01;
+    const audio = withAudio ? (format === 'mov' && out.pcm ? OUT_RATE * OUT_CHANNELS * 16 : out.audioBitrate) : 0;
+    return ((out.bitrate + audio) * duration) / 8 * 1.02;
   }
 
   // ---------------------------------------------------------------------------
@@ -297,14 +329,29 @@
     return [`hvc1.1.6.L${lvl}.B0`, `hev1.1.6.L${lvl}.B0`];
   }
 
+  // VP9 profile 0 (8 bit) and AV1 main profile, level by picture size and rate.
+  function vp9Codecs(w, h, fps) {
+    const r = w * h * fps, lum = w * h;
+    const lvl = lum <= 552960 && r <= 29491200 ? '31' : lum <= 2228224 && r <= 133693440 ? '41' : lum <= 8912896 && r <= 534773760 ? '51' : '61';
+    return [`vp09.00.${lvl}.08`, 'vp09.00.10.08'];
+  }
+  function av1Codecs(w, h, fps) {
+    const lum = w * h, r = lum * fps;
+    const lvl = lum <= 665856 && r <= 24969600 ? '05' : lum <= 2359296 && r <= 66846720 ? '08' : lum <= 2359296 ? '09' : lum <= 8912896 && r <= 267386880 ? '12' : '13';
+    return [`av01.0.${lvl}M.08`];
+  }
+  const softCodec = (codec) => codec === 'vp8' || codec === 'vp9' || codec === 'av1';
+  const codecKind = (s) => (/^avc/.test(s) ? 'avc' : /^(hvc|hev)/.test(s) ? 'hevc' : /^vp09/.test(s) ? 'vp9' : /^av01/.test(s) ? 'av1' : s === 'vp8' ? 'vp8' : s);
+
   async function pickVideoEncoder(codec, w, h, fps, bitrate) {
-    const list = codec === 'hevc' ? hevcCodecs(w, h, fps) : avcCodecs(w, h, fps);
+    const list = codec === 'hevc' ? hevcCodecs(w, h, fps) : codec === 'vp9' ? vp9Codecs(w, h, fps) : codec === 'av1' ? av1Codecs(w, h, fps) : codec === 'vp8' ? ['vp8'] : avcCodecs(w, h, fps);
     // Hardware first with every profile: a hardware encoder that only does
     // Main or Baseline is much faster than software with High.
     for (const hw of ['prefer-hardware', 'no-preference']) {
       for (const c of list) {
-        const cfg = { codec: c, width: w, height: h, bitrate, framerate: fps, bitrateMode: 'variable', latencyMode: 'quality', hardwareAcceleration: hw };
-        if (codec === 'hevc') cfg.hevc = { format: 'hevc' }; else cfg.avc = { format: 'avc' };
+        // VP8/VP9/AV1 mostly run in software: their "quality" mode is many times slower.
+        const cfg = { codec: c, width: w, height: h, bitrate, framerate: fps, bitrateMode: 'variable', latencyMode: softCodec(codec) ? 'realtime' : 'quality', hardwareAcceleration: hw };
+        if (codec === 'hevc') cfg.hevc = { format: 'hevc' }; else if (codec === 'avc') cfg.avc = { format: 'avc' };
         try {
           const r = await VideoEncoder.isConfigSupported(cfg);
           if (r.supported) return r.config || cfg;
@@ -314,18 +361,23 @@
     return null;
   }
 
+  /** Can this browser encode the codec (avc, hevc, vp8, vp9, av1) at all? */
+  async function canEncodeVideo(codec) {
+    if (!hasWebCodecs()) return false;
+    return !!(await pickVideoEncoder(codec, 1280, 720, 30, 2_000_000));
+  }
   async function canEncodeHevc() {
     if (!hasWebCodecs()) return false;
     return !!(await pickVideoEncoder('hevc', 1280, 720, 30, 2_000_000));
   }
 
-  async function pickAudioEncoder(bitrate) {
+  async function pickAudioEncoder(bitrate, allowed = ['aac', 'opus']) {
     if (typeof AudioEncoder === 'undefined') return null;
     const candidates = [
       { kind: 'aac', cfg: { codec: 'mp4a.40.2', sampleRate: OUT_RATE, numberOfChannels: OUT_CHANNELS, bitrate, aac: { format: 'aac' } } },
       { kind: 'aac', cfg: { codec: 'mp4a.40.2', sampleRate: OUT_RATE, numberOfChannels: OUT_CHANNELS, bitrate } },
-      { kind: 'opus', cfg: { codec: 'opus', sampleRate: OUT_RATE, numberOfChannels: OUT_CHANNELS, bitrate: Math.min(bitrate, 128_000) } },
-    ];
+      { kind: 'opus', cfg: { codec: 'opus', sampleRate: OUT_RATE, numberOfChannels: OUT_CHANNELS, bitrate: Math.min(bitrate, allowed.length === 1 ? 256_000 : 128_000) } },
+    ].filter((c) => allowed.includes(c.kind));
     for (const c of candidates) {
       try {
         const r = await AudioEncoder.isConfigSupported(c.cfg);
@@ -816,34 +868,84 @@
     const duration = opts.duration || Math.max(...all.map((c) => c.start + (c.out - c.in)));
     const out = computeOutput(settings, sources, duration);
 
-    // Encoder selection
-    let vcfg = await pickVideoEncoder(settings.codec === 'hevc' ? 'hevc' : 'avc', out.width, out.height, out.fps, out.bitrate);
-    let vcodec = settings.codec === 'hevc' ? 'hevc' : 'avc';
-    if (!vcfg && vcodec === 'hevc') {
-      warnings.push('HEVC encoding is not available here — exported as H.264 instead.');
-      vcodec = 'avc';
-      vcfg = await pickVideoEncoder('avc', out.width, out.height, out.fps, out.bitrate);
-    }
-    if (!vcfg) throw new Error(`No video encoder available for ${out.width}×${out.height}.`);
+    const format = FORMATS[settings.format] ? settings.format : 'mp4';
+    const F = FORMATS[format];
+    const audioOnly = !F.video.length, gif = format === 'gif';
+    if (gif && duration > GIF_MAX + 0.05) throw new Error(`A GIF can be at most ${GIF_MAX} seconds long — mark or select a shorter part.`);
 
+    // Video encoder (not for GIF and sound-only files)
+    let vcfg = null, vcodec = null;
+    if (!audioOnly && !gif) {
+      vcodec = F.video.includes(settings.codec) ? settings.codec : F.video[0];
+      vcfg = await pickVideoEncoder(vcodec, out.width, out.height, out.fps, out.bitrate);
+      // Fallbacks within what the container can hold.
+      for (const alt of F.video) {
+        if (vcfg) break;
+        const name = { avc: 'H.264', hevc: 'HEVC', vp8: 'VP8', vp9: 'VP9', av1: 'AV1' };
+        vcfg = await pickVideoEncoder(alt, out.width, out.height, out.fps, out.bitrate);
+        if (vcfg) { warnings.push(`${name[vcodec]} encoding is not available here — exported as ${name[alt]} instead.`); vcodec = alt; }
+      }
+      if (!vcfg) throw new Error(`No video encoder available for ${format.toUpperCase()} at ${out.width}×${out.height}.`);
+    }
+
+    // Audio: encoder, or raw samples for MP3 (lamejs) and uncompressed MOV
     const audible = (t) => !settings.muteAll && !t.muted && (t.volume == null || t.volume > 0);
     const anyAudio = tracks.some((t) => audible(t) && t.clips.some(hasSound));
-    let acfg = null;
-    if (anyAudio) {
-      acfg = await pickAudioEncoder(out.audioBitrate);
-      if (!acfg) warnings.push('This browser cannot encode audio — the video was exported without sound.');
-      else if (acfg.kind === 'opus') warnings.push('AAC encoding is not available in this browser — audio was encoded as Opus instead (plays everywhere except some older Apple devices).');
+    if (audioOnly && !anyAudio) throw new Error('There is no sound to export (all clips are muted or have no sound).');
+    let acfg = null, akind = null;
+    if (anyAudio && F.audio.length) {
+      if (format === 'mp3') {
+        await loadLame();
+        akind = 'mp3';
+      } else {
+        acfg = await pickAudioEncoder(out.audioBitrate, F.audio.filter((k) => k !== 'pcm'));
+        akind = acfg ? acfg.kind : null;
+        if (!acfg && format === 'mov') akind = 'pcm';
+        if (!akind) {
+          if (audioOnly) throw new Error('This browser cannot encode Opus audio.');
+          warnings.push('This browser cannot encode audio — the video was exported without sound.');
+        } else if (akind === 'pcm') warnings.push('AAC encoding is not available in this browser — the sound was stored uncompressed (plays everywhere, but the file is bigger).');
+        else if (akind === 'opus' && format !== 'webm' && format !== 'ogg') warnings.push('AAC encoding is not available in this browser — audio was encoded as Opus instead (plays everywhere except some older Apple devices).');
+      }
     }
+    if (gif && anyAudio) warnings.push('GIFs have no sound — it was left out.');
 
-    const muxer = new MP4.Muxer({
-      video: { codec: vcodec, width: out.width, height: out.height },
-      audio: acfg ? { codec: acfg.kind, sampleRate: OUT_RATE, channels: OUT_CHANNELS, bitrate: out.audioBitrate } : null,
-      meta: settings.meta || null, // recording date, place, camera … (export modal → Metadata)
-    });
+    // Container
+    const meta = settings.meta || null; // recording date, place, camera … (export modal → Metadata)
+    const aOpts = akind && akind !== 'mp3' ? { codec: akind, sampleRate: OUT_RATE, channels: OUT_CHANNELS, bitrate: out.audioBitrate } : null;
+    let muxer = null, gifEnc = null, mp3 = null;
+    if (format === 'mp4' || format === 'mov') muxer = new MP4.Muxer({ video: { codec: vcodec, width: out.width, height: out.height }, audio: aOpts, meta, qt: format === 'mov' });
+    else if (format === 'mkv' || format === 'webm') muxer = new MKV.Muxer({ webm: format === 'webm', video: { codec: vcodec, codecString: vcfg.codec, width: out.width, height: out.height, fps: out.fps }, audio: aOpts });
+    else if (format === 'ogg') muxer = new OGG.OpusMuxer({ channels: OUT_CHANNELS, sampleRate: OUT_RATE });
+    else if (gif) gifEnc = new GIF.Encoder({ width: out.width, height: out.height, loop: settings.gifLoop !== false });
+    else if (format === 'mp3') mp3 = { enc: new global.lamejs.Mp3Encoder(OUT_CHANNELS, OUT_RATE, Math.round(out.audioBitrate / 1000)), parts: [] };
+
+    // GIF: every drawn frame is read back and added; delays in 1/100 s, rounded without drifting.
+    const gifSink = gif ? (ctx, k) => {
+      const delay = Math.round(((k + 1) * 100) / out.fps) - Math.round((k * 100) / out.fps);
+      gifEnc.addFrame(ctx.getImageData(0, 0, out.width, out.height).data, delay);
+    } : null;
+    // Raw sound: MP3 (16-bit for lamejs) or uncompressed MOV (16-bit little-endian, interleaved).
+    let pcmPos = 0;
+    const toI16 = (x) => Math.max(-32768, Math.min(32767, Math.round(x * 32767)));
+    const pcmSink = akind === 'mp3' ? (L, R) => {
+      const l = new Int16Array(L.length), r = new Int16Array(R.length);
+      for (let i = 0; i < L.length; i++) { l[i] = toI16(L[i]); r[i] = toI16(R[i]); }
+      for (let i = 0; i < l.length; i += 1152) {
+        const b = mp3.enc.encodeBuffer(l.subarray(i, i + 1152), r.subarray(i, i + 1152));
+        if (b.length) mp3.parts.push(new Uint8Array(b.buffer, b.byteOffset, b.length).slice());
+      }
+    } : akind === 'pcm' ? (L, R) => {
+      const d = new Uint8Array(L.length * 4), v = new DataView(d.buffer);
+      for (let i = 0; i < L.length; i++) { v.setInt16(i * 4, toI16(L[i]), true); v.setInt16(i * 4 + 2, toI16(R[i]), true); }
+      muxer.addAudio(d, pcmPos / OUT_RATE, L.length / OUT_RATE);
+      pcmPos += L.length;
+    } : null;
 
     // Picture and sound are encoded at the same time; if one fails, the other stops too.
-    const audioShare = acfg ? 0.12 : 0;
-    let vf = 0, af = 0;
+    const withVideo = !audioOnly, withAudio = !!akind;
+    const audioShare = !withVideo ? 1 : withAudio ? 0.12 : 0;
+    let vf = withVideo ? 0 : 1, af = 0;
     const report = () => onProgress(vf * (1 - audioShare) + af * audioShare, vf < 1 ? 'video' : 'audio');
     const ctl = new AbortController();
     const onAbort = () => ctl.abort();
@@ -851,26 +953,50 @@
     const t0 = performance.now();
     const stats = { decode: 0, draw: 0, frame: 0, encWait: 0, encode: 0, flush: 0, t0, stalls: [] };
     let parts = 1;
-    const jobs = [encodeVideo({ tracks, settings, out, vcfg, muxer, stats, signal: ctl.signal, duration, onProgress: (f) => { vf = f; report(); } }).then((n) => { parts = n; })];
-    if (acfg) jobs.push(encodeAudio({ tracks, settings, acfg, muxer, signal: ctl.signal, duration, audible, onProgress: (f) => { af = f; report(); } }));
+    const jobs = [];
+    if (withVideo) jobs.push(encodeVideo({ tracks, settings, out, vcfg, muxer, stats, signal: ctl.signal, duration, sink: gifSink, onProgress: (f) => { vf = f; report(); } }).then((n) => { parts = n; }));
+    if (withAudio) jobs.push(encodeAudio({ tracks, settings, acfg, muxer, signal: ctl.signal, duration, audible, pcmSink, onProgress: (f) => { af = f; report(); } }));
     const results = await Promise.allSettled(jobs.map((j) => j.catch((e) => { ctl.abort(); throw e; })));
     if (signal) signal.removeEventListener('abort', onAbort);
     const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
     if (failed.length) throw failed.find((e) => !e || e.name !== 'AbortError') || failed[0];
     const secs = (performance.now() - t0) / 1000;
-    console.info(`[Videcutto] export: ${duration.toFixed(1)} s video, ${out.width}×${out.height} @ ${out.fps} fps, ${vcfg.codec} (${vcfg.hardwareAcceleration === 'prefer-hardware' ? 'hardware' : 'software/any'}), ${(out.bitrate / 1e6).toFixed(2)} Mbit/s, ${parts} part${parts > 1 ? 's' : ''} at once, in ${secs.toFixed(1)} s — ${(Math.round(duration * out.fps) / secs).toFixed(0)} frames/s, ${(duration / secs).toFixed(1)}× realtime`);
-    // Where the time went (seconds, added up over all parts): waiting for decoded frames, drawing, copying the canvas into a frame, waiting for the encoder, flushing at the end.
-    const { longest = 0, longestAt = 0, t0: _t0, stalls, ...split } = stats;
-    console.info('[Videcutto] export time split (s):', Object.fromEntries(Object.entries(split).map(([k, v]) => [k, +(v / 1000).toFixed(1)])));
-    console.info(`[Videcutto] longest wait for the encoder: ${(longest / 1000).toFixed(2)} s at ${longestAt.toFixed(1)} s of the video`);
-    if (stalls.length) {
-      const mem = performance.memory ? `; page memory ${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '';
-      console.warn(`[Videcutto] encoder waits over 1 s (part: video time, wait, from … s into the export)${mem}:\n` +
-        stalls.map((x) => `  part ${x.part}: ${x.at.toFixed(1)} s, ${x.s.toFixed(1)} s, from ${x.wall.toFixed(1)} s`).join('\n'));
+    const what = gif ? 'GIF' : audioOnly ? `${format.toUpperCase()} sound` : `${vcfg.codec} (${vcfg.hardwareAcceleration === 'prefer-hardware' ? 'hardware' : 'software/any'}), ${(out.bitrate / 1e6).toFixed(2)} Mbit/s, ${parts} part${parts > 1 ? 's' : ''} at once`;
+    console.info(`[Videcutto] export ${format}: ${duration.toFixed(1)} s, ${audioOnly ? '' : `${out.width}×${out.height} @ ${+out.fps.toFixed(3)} fps, `}${what}, in ${secs.toFixed(1)} s — ${audioOnly ? '' : `${(Math.round(duration * out.fps) / secs).toFixed(0)} frames/s, `}${(duration / secs).toFixed(1)}× realtime`);
+    if (withVideo && !gif) {
+      // Where the time went (seconds, added up over all parts): waiting for decoded frames, drawing, copying the canvas into a frame, waiting for the encoder, flushing at the end.
+      const { longest = 0, longestAt = 0, t0: _t0, stalls, ...split } = stats;
+      console.info('[Videcutto] export time split (s):', Object.fromEntries(Object.entries(split).map(([k, v]) => [k, +(v / 1000).toFixed(1)])));
+      console.info(`[Videcutto] longest wait for the encoder: ${(longest / 1000).toFixed(2)} s at ${longestAt.toFixed(1)} s of the video`);
+      if (stalls.length) {
+        const mem = performance.memory ? `; page memory ${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '';
+        console.warn(`[Videcutto] encoder waits over 1 s (part: video time, wait, from … s into the export)${mem}:\n` +
+          stalls.map((x) => `  part ${x.part}: ${x.at.toFixed(1)} s, ${x.s.toFixed(1)} s, from ${x.wall.toFixed(1)} s`).join('\n'));
+      }
     }
     onProgress(1, 'finalizing');
-    const blob = muxer.finalize();
-    return { blob, warnings, out, audioCodec: acfg ? acfg.kind : null, videoCodec: vcodec };
+    let blob;
+    if (gif) blob = gifEnc.finalize();
+    else if (format === 'mp3') { const end = mp3.enc.flush(); if (end.length) mp3.parts.push(new Uint8Array(end.buffer, end.byteOffset, end.length).slice()); blob = new Blob(mp3.parts, { type: 'audio/mpeg' }); }
+    else if (format === 'ogg') blob = muxer.finalize(duration);
+    else blob = muxer.finalize();
+    return { blob, warnings, out, format, audioCodec: akind, videoCodec: gif ? 'gif' : vcodec };
+  }
+
+  // lamejs (vendor/lame.min.js, LGPL) is loaded only for MP3 exports.
+  let lamePromise = null;
+  function loadLame() {
+    if (global.lamejs && global.lamejs.Mp3Encoder) return Promise.resolve();
+    if (!lamePromise) {
+      lamePromise = new Promise((res, rej) => {
+        const sc = document.createElement('script');
+        sc.src = 'vendor/lame.min.js';
+        sc.onload = () => (global.lamejs && global.lamejs.Mp3Encoder ? res() : rej(new Error('The MP3 encoder could not be started.')));
+        sc.onerror = () => { lamePromise = null; rej(new Error('The MP3 encoder could not be loaded (offline?).')); };
+        document.head.appendChild(sc);
+      });
+    }
+    return lamePromise;
   }
 
   // Frames handed to the encoder at once: hardware encoders (NVENC …) only run
@@ -882,7 +1008,11 @@
   // with its own encoder (and decoders): a hardware encoder is only partly busy
   // with one stream, and software encoders get more CPU cores this way. Every
   // part starts with a keyframe, so the parts are simply put one after another.
-  const partsFor = (duration) => (duration >= 120 ? 3 : duration >= 20 ? 2 : 1);
+  const partsFor = (duration, soft) => {
+    if (duration < 20) return 1;
+    if (soft) return Math.max(2, Math.min(6, Math.floor((navigator.hardwareConcurrency || 4) / 3)));
+    return duration >= 120 ? 3 : 2;
+  };
 
   const u8 = (b) => (b instanceof Uint8Array ? b : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b));
   const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -917,9 +1047,13 @@
    * parameter sets than the first carries them in its keyframes (in-band).
    * Returns false if the parts can't be joined (then they are encoded again as one).
    */
-  function joinParts(parts, muxer, hevc) {
+  function joinParts(parts, muxer, hevc, plain) {
     const first = parts.find((p) => p.description);
     const base = first ? first.description : null;
+    if (plain) { // VP8/VP9/AV1: every keyframe carries what a decoder needs
+      for (const p of parts) for (const c of p.chunks) muxer.addVideo(c.data, c.pts, c.dur, c.key, base);
+      return true;
+    }
     const baseInfo = base ? paramSets(base, hevc) : null;
     const prefix = [];
     for (const p of parts) {
@@ -943,8 +1077,10 @@
   async function encodeVideo(opts) {
     const { out, duration, muxer, signal, onProgress, vcfg } = opts;
     const nFrames = Math.max(1, Math.round(duration * out.fps));
-    const hevc = !/^avc/.test(vcfg.codec);
-    let n = partsFor(duration);
+    const kind = opts.sink ? 'gif' : codecKind(vcfg.codec);
+    const hevc = kind === 'hevc', plain = kind !== 'avc' && kind !== 'hevc';
+    // GIF frames go one after another into one writer; software encoders get more parts (CPU cores).
+    let n = opts.sink ? 1 : partsFor(duration, softCodec(kind) && vcfg.hardwareAcceleration !== 'prefer-hardware');
     for (;;) {
       const bounds = Array.from({ length: n + 1 }, (_, i) => Math.round((nFrames * i) / n));
       const done = new Array(n).fill(0);
@@ -962,7 +1098,7 @@
       }
       if (signal && signal.aborted) throw aborted();
       const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
-      if (!failed.length && joinParts(results.map((r) => r.value), muxer, hevc)) { onProgress(1); return n; }
+      if (!failed.length && (opts.sink || joinParts(results.map((r) => r.value), muxer, hevc, plain))) { onProgress(1); return n; }
       const err = failed.find((e) => !e || e.name !== 'AbortError') || failed[0];
       if (n === 1) throw err;
       console.warn('[Videcutto] export: encoding in parts failed, encoding again in one piece', err || '');
@@ -971,14 +1107,15 @@
   }
 
   /** Encode frames k0 … k1-1 with an encoder of their own; returns { chunks, description }. */
-  async function encodePart({ tracks, settings, out, vcfg, stats = {}, signal, k0, k1, part = 1, onFrames }) {
+  // sink(ctx, k, t): called with every drawn frame instead of encoding it (GIF).
+  async function encodePart({ tracks, settings, out, vcfg, stats = {}, signal, k0, k1, part = 1, onFrames, sink }) {
     const canvas = makeCanvas(out.width, out.height);
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: !!sink });
     let encError = null;
     const note = new Notifier();
     const chunks = [];
     let description = null;
-    const encoder = new VideoEncoder({
+    const encoder = sink ? null : new VideoEncoder({
       output: (chunk, meta) => {
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
@@ -989,8 +1126,10 @@
       },
       error: (e) => { encError = e; note.notify(); },
     });
-    encoder.addEventListener('dequeue', () => note.notify());
-    encoder.configure(vcfg);
+    if (encoder) {
+      encoder.addEventListener('dequeue', () => note.notify());
+      encoder.configure(vcfg);
+    }
 
     const frameDur = 1 / out.fps;
     const keyEvery = 2; // seconds
@@ -1049,6 +1188,12 @@
             if (c.kind === 'video' && c.start > t && c.start <= t + PREFETCH && c.start < tEnd && !readers.has(c)) readers.set(c, new VideoReader(c));
           }
         }
+        if (sink) {
+          await sink(ctx, k, t);
+          lap('encode');
+          if ((k - k0) % 5 === 0) onFrames(k - k0);
+          continue;
+        }
         tm = performance.now();
         const vf = new VideoFrame(canvas, { timestamp: Math.round(t * 1e6), duration: Math.round(frameDur * 1e6) });
         lap('frame');
@@ -1067,22 +1212,25 @@
         vf.close();
         if ((k - k0) % 5 === 0) onFrames(k - k0);
       }
-      const tf = performance.now();
-      await encoder.flush();
-      stats.flush = (stats.flush || 0) + performance.now() - tf;
+      if (encoder) {
+        const tf = performance.now();
+        await encoder.flush();
+        stats.flush = (stats.flush || 0) + performance.now() - tf;
+      }
       if (encError) throw encError;
     } finally {
       for (const r of readers.values()) r.close();
-      if (encoder.state !== 'closed') encoder.close();
+      if (encoder && encoder.state !== 'closed') encoder.close();
     }
     onFrames(k1 - k0);
     return { chunks, description };
   }
 
-  async function encodeAudio({ tracks, acfg, muxer, signal, duration, audible, onProgress }) {
+  // pcmSink(L, R): gets the mixed sound in 0.1 s blocks instead of an encoder (MP3, uncompressed MOV).
+  async function encodeAudio({ tracks, acfg, muxer, signal, duration, audible, onProgress, pcmSink }) {
     let encError = null;
     const note = new Notifier();
-    const encoder = new AudioEncoder({
+    const encoder = pcmSink ? null : new AudioEncoder({
       output: (chunk, meta) => {
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
@@ -1090,8 +1238,10 @@
       },
       error: (e) => { encError = e; note.notify(); },
     });
-    encoder.addEventListener('dequeue', () => note.notify());
-    encoder.configure(acfg.cfg);
+    if (encoder) {
+      encoder.addEventListener('dequeue', () => note.notify());
+      encoder.configure(acfg.cfg);
+    }
 
     const BLOCK = 4800; // 0.1 s
     const total = Math.round(duration * OUT_RATE);
@@ -1128,6 +1278,12 @@
           }
           if (to >= it.s1) { r.close(); readers.delete(it.c); }
         }
+        if (pcmSink) {
+          for (let i = 0; i < n; i++) { L[i] = limit(L[i]); R[i] = limit(R[i]); }
+          await pcmSink(L, R);
+          onProgress(Math.min(0.999, (b + n) / total));
+          continue;
+        }
         const data = new Float32Array(n * OUT_CHANNELS);
         for (let i = 0; i < n; i++) {
           data[i] = limit(L[i]);
@@ -1140,11 +1296,11 @@
         ad.close();
         onProgress(Math.min(0.999, (b + n) / total));
       }
-      await encoder.flush();
+      if (encoder) await encoder.flush();
       if (encError) throw encError;
     } finally {
       for (const r of readers.values()) r.close();
-      if (encoder.state !== 'closed') encoder.close();
+      if (encoder && encoder.state !== 'closed') encoder.close();
     }
     onProgress(1);
   }
@@ -1174,6 +1330,6 @@
 
   global.Render = {
     QUALITY, presetBitrate, computeOutput, estimateSize, drawClip, composite, clipAtTime, clipLayout, tfOf, DEFAULT_TF, ANCHORS, displaySize,
-    hasWebCodecs, canDecodeVideo, canDecodeAudio, canEncodeHevc, exportTimeline, audioPeaks, clipGain, pictureAlpha, rotModeOf, animState, fxAt, animOf, clipsAtTime, TRANSITIONS,
+    hasWebCodecs, canDecodeVideo, canDecodeAudio, canEncodeHevc, canEncodeVideo, exportTimeline, FORMATS, GIF_MAX, fpsValue, audioPeaks, clipGain, pictureAlpha, rotModeOf, animState, fxAt, animOf, clipsAtTime, TRANSITIONS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
