@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.16.2';
+  const VERSION = '0.17.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -221,6 +221,8 @@
   let selTrans = null;         // selected cut/transition: { track, clip } (clip = the one after the cut)
   let selectedTrackId = null;
   let clipboard = null;
+  let markMode = false;         // toolbar "Mark": the time ruler marks an area
+  let mark = null;             // marked area: { t0, t1, track: id | null (all tracks) }
   let undoStack = [];
   let redoStack = [];
   let muteAll = false;
@@ -1541,7 +1543,7 @@
     $('selectBtn').classList.toggle('on', selectMode);
     $('selectBtn').setAttribute('aria-pressed', String(selectMode));
   }
-  $('selectBtn').addEventListener('click', () => { selectMode = !selectMode; afterSelect(); if (selectMode) toast('Tap clips to add or remove them.', 2000); });
+  $('selectBtn').addEventListener('click', () => { selectMode = !selectMode; if (selectMode && markMode) setMarkMode(false); afterSelect(); if (selectMode) toast('Tap clips to add or remove them.', 2000); });
   $('selAllBtn').addEventListener('click', selectAll);
   $('selDoneBtn').addEventListener('click', clearSelection);
 
@@ -3127,11 +3129,14 @@
     const hasSel = !!findClip(selectedId);
     $('copyBtn').disabled = !hasSel;
     $('deleteBtn').disabled = !hasSel;
-    // "Selected clip only" needs exactly one selected clip.
+    // "Selected clip" needs exactly one selected clip.
     const selBtn = $('scopeToggle').querySelector('[data-scope="selected"]');
     selBtn.disabled = !hasSel || selIds.size > 1;
     if (selIds.size > 1 && exportState.scope === 'selected') { exportState.scope = 'all'; syncExportUI(); updateEstimate(); }
     if (!hasSel && exportState.scope === 'selected') { exportState.scope = 'all'; syncExportUI(); updateEstimate(); }
+    // "Marked area" needs a marked area.
+    $('scopeToggle').querySelector('[data-scope="marked"]').disabled = !mark;
+    if (!mark && exportState.scope === 'marked') { exportState.scope = 'all'; syncExportUI(); updateEstimate(); }
     $('exportBtn').disabled = !exportClips().length || exporting;
     if (exportState.scope === 'selected') updateEstimate();
     updateClipPanel();
@@ -3669,6 +3674,7 @@
       frag.appendChild(row);
     }
     tlRows.replaceChildren(frag);
+    renderMark();
   }
 
   function renderTrackHeads() {
@@ -3851,6 +3857,266 @@
   const endHeadDrag = (e) => { if (headDrag && e.pointerId === headDrag.id) headDrag = null; };
   window.addEventListener('pointerup', endHeadDrag);
   window.addEventListener('pointercancel', endHeadDrag);
+
+  // ---------------------------------------------------------------------------
+  // Marking an area (toolbar "Mark"): drag in the time ruler; tap a track inside
+  // the area to limit it to that track (tap again: all tracks). Right-click or
+  // long-press it for its menu: export, make a clip of its own, copy, cut out,
+  // copy to a new track.
+  // ---------------------------------------------------------------------------
+  const MARK_MIN = 0.05; // shorter drags don't make an area
+  const markTracks = () => (mark && mark.track ? [findTrack(mark.track)].filter(Boolean) : tracks.slice());
+  const markHit = (t) => !!mark && t >= mark.t0 - 1e-6 && t <= mark.t1 + 1e-6;
+  // Fades and animations at an edge that is cut off get shorter or go.
+  function trimFx(p, side, d) {
+    for (const k of ['fade' + side, 'vFade' + side]) if (p[k]) p[k] = Math.max(0, p[k] - d);
+    delete p['anim' + side];
+  }
+  /** The part of a clip inside [a, b], as a copy (same id); null if nothing of it lies there. */
+  function clipPiece(c, a, b) {
+    const s = c.start, e = clipEnd(c), ns = Math.max(s, a), ne = Math.min(e, b);
+    if (ne - ns < CUT_EDGE) return null;
+    const da = ns - s, db = e - ne;
+    const p = { ...c, start: ns, in: c.in + da, out: c.out - db };
+    if (da > 1e-6) { delete p.tIn; trimFx(p, 'In', da); }
+    if (db > 1e-6) trimFx(p, 'Out', db);
+    return p;
+  }
+  /** Cut a clip at time t into two (like Cut); returns [left, right] or null at an edge. */
+  function splitClipAt(tr, c, t) {
+    const off = t - c.start;
+    if (off < CUT_EDGE || off > clipLen(c) - CUT_EDGE) return null;
+    const left = { ...c, id: newId(), out: c.in + off };
+    const right = { ...c, id: newId(), in: c.in + off, start: c.start + off, tIn: undefined };
+    tr.clips.splice(tr.clips.indexOf(c), 1, left, right);
+    if (canvasState.cropClipId === c.id) canvasState.cropClipId = left.id;
+    // Clips attached to it stay attached to the piece they start over.
+    for (const x of allClips()) if (x.attach === c.id) x.attach = x.start < right.start - 1e-6 ? left.id : right.id;
+    return [left, right];
+  }
+  /** Cut all clips of the marked tracks at both edges of the area; returns the pieces inside. */
+  function splitAtMark() {
+    const inside = [];
+    for (const tr of markTracks()) {
+      for (const c of [...tr.clips]) {
+        if (c.start >= mark.t1 - CUT_EDGE || clipEnd(c) <= mark.t0 + CUT_EDGE) continue;
+        let cur = c;
+        const a = splitClipAt(tr, cur, mark.t0);
+        if (a) cur = a[1];
+        const b = splitClipAt(tr, cur, mark.t1);
+        if (b) cur = b[0];
+        inside.push({ tr, clip: cur });
+      }
+    }
+    return inside;
+  }
+  const markPieces = () => markTracks().flatMap((tr) => tr.clips.map((c) => clipPiece(c, mark.t0, mark.t1)).filter(Boolean).map((p) => ({ tr, p })));
+
+  function setMarkMode(on) {
+    markMode = !!on;
+    if (!markMode) { mark = null; closeMarkMenu(); }
+    else if (selectMode) { selectMode = false; syncSelBar(); }
+    document.body.classList.toggle('marking', markMode);
+    $('markBtn').classList.toggle('on', markMode);
+    $('markBtn').setAttribute('aria-pressed', String(markMode));
+    markChanged();
+    if (markMode) toast(`Drag in the time ruler to mark an area — ${freeHead ? 'right-click' : 'long-press'} it for more.`, 3000);
+  }
+  function clearMark() { mark = null; closeMarkMenu(); markChanged(); }
+  function markChanged() {
+    renderMark();
+    updateToolbar();
+    if (exportState.scope === 'marked') updateEstimate();
+  }
+  function renderMark() {
+    tlInner.querySelectorAll('.mark-r, .mark-band').forEach((x) => x.remove());
+    if (!mark) return;
+    if (mark.track && !findTrack(mark.track)) mark.track = null; // its track is gone
+    const x = timeX(mark.t0), w = Math.max(2, (mark.t1 - mark.t0) * pps);
+    const r = document.createElement('div');
+    r.className = 'mark-r';
+    Object.assign(r.style, { left: x + 'px', width: w + 'px' });
+    tlRuler.appendChild(r);
+    const band = document.createElement('div');
+    band.className = 'mark-band';
+    Object.assign(band.style, { left: x + 'px', width: w + 'px' });
+    const row = mark.track && tlRows.querySelector(`.tl-row[data-track="${mark.track}"]`);
+    (row || tlRows).appendChild(band);
+  }
+
+  // Menu
+  function closeMarkMenu() { const m = $('markMenu'); if (m) m.style.display = 'none'; }
+  function openMarkMenu(x, y) {
+    if (!mark) return;
+    let m = $('markMenu');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'markMenu';
+      m.className = 'dropdown floating';
+      m.setAttribute('role', 'menu');
+      m.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) { closeMarkMenu(); markAction(b.dataset.act); } });
+      document.body.appendChild(m);
+      document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#markMenu')) closeMarkMenu(); });
+    }
+    const tr = mark.track && findTrack(mark.track);
+    const item = (act, icon, label) => `<button type="button" role="menuitem" data-act="${act}"><span class="mi-icon">${icon}</span>${label}</button>`;
+    m.innerHTML = '<span class="menu-label" id="markMenuLabel"></span>' +
+      item('export', '⇩', 'Export this area…') +
+      item('split', '✂', 'Make it a clip of its own') +
+      item('copy', '⧉', 'Copy') +
+      item('delete', '🗑', 'Cut out') +
+      item('track', '＋', 'Copy to a new track') +
+      '<div class="menu-sep" role="separator"></div>' +
+      item('clear', '✕', 'Remove marking') +
+      (tr ? '' : `<span class="menu-hint">Tip: ${freeHead ? 'click' : 'tap'} a track inside the area to use only that track.</span>`);
+    $('markMenuLabel').textContent = `${fmtTime(mark.t0)} – ${fmtTime(mark.t1)} · ${tr ? trackLabel(tr) : 'all tracks'}`;
+    m.style.display = 'block';
+    const w = m.offsetWidth, h = m.offsetHeight;
+    m.style.left = (clamp(x, 8, window.innerWidth - w - 8) + window.scrollX) + 'px';
+    m.style.top = (clamp(y, 8, window.innerHeight - h - 8) + window.scrollY) + 'px';
+  }
+  function markAction(act) {
+    if (!mark) return;
+    if (act === 'clear') { clearMark(); return; }
+    if (act === 'export') { exportState.scope = 'marked'; store.set('export2', exportState); openExport(); return; }
+    if (act === 'copy') { copyMark(); return; }
+    if (act === 'delete') { deleteMark(); return; }
+    if (!markPieces().length) { toast(mark.track ? 'There is no clip on this track in the marked area.' : 'There is no clip in the marked area.'); return; }
+    if (act === 'split') {
+      let ids = [];
+      commit(() => { ids = splitAtMark().map((f) => f.clip.id); selectSet(ids, false); });
+      setMarkMode(false);
+      afterSelect();
+      toast(ids.length > 1 ? `The area is now ${ids.length} clips of their own — they are selected.` : 'The area is now a clip of its own — it is selected.', 2500);
+    } else if (act === 'track') {
+      const groups = new Map();
+      for (const { tr, p } of markPieces()) { if (!groups.has(tr)) groups.set(tr, []); groups.get(tr).push(p); }
+      const ids = [];
+      commit(() => {
+        // Visual tracks keep their order, above all others; audio goes to the bottom.
+        for (const [tr, ps] of [...groups].sort((a, b) => tracks.indexOf(a[0]) - tracks.indexOf(b[0]))) {
+          const audio = isAudioTrack(tr);
+          const nt = newTrack(false, audio ? 'audio' : 'video');
+          for (const p of ps) {
+            if (p.baseColor) continue; // the background color under everything stays below
+            const nc = { ...p, id: newId() }; delete nc.attach; nt.clips.push(nc); ids.push(nc.id);
+          }
+          if (!nt.clips.length) continue;
+          if (audio) tracks.push(nt); else tracks.splice(firstAudioIndex(), 0, nt);
+        }
+        selectSet(ids, false);
+      });
+      toast(groups.size > 1 ? `Copied to ${groups.size} new tracks.` : 'Copied to a new track.', 2000);
+    }
+  }
+  function copyMark() {
+    const list = markPieces();
+    if (!list.length) { toast('There is no clip in the marked area.'); return; }
+    clipboard = {
+      items: list.sort((x, y) => x.p.start - y.p.start).map(({ tr, p }) => {
+        const { id, tIn, ...data } = p;
+        return { data, rel: p.start - mark.t0, fromMain: tr === tracks[0], track: tr.id, kind: tr.kind || 'video' };
+      }),
+    };
+    toast('Marked area copied — move the playhead and paste.', 2000);
+    updateToolbar();
+  }
+  function deleteMark() {
+    if (!markPieces().length) { toast('There is no clip in the marked area.'); return; }
+    const closes = tracks[0].magnetic && markTracks().includes(tracks[0]);
+    commit(() => {
+      for (const f of splitAtMark()) { const i = f.tr.clips.indexOf(f.clip); if (i >= 0) f.tr.clips.splice(i, 1); }
+      selectedId = null;
+    });
+    clearMark();
+    toast(closes ? 'Area cut out — the main track closed the gap.' : 'Area cut out.', 2000);
+  }
+
+  // Pointer: ruler = mark (drag) or move the playhead (tap); tracks = limit to a track (tap), menu (long-press / right-click).
+  let markDrag = null, markPress = null, markPressFired = false;
+  function snapMarkTime(t, ev) {
+    if (!settings.snap || ev.altKey) return t;
+    let best = t, bd = (isCoarse ? 20 : 12) / pps;
+    const cand = [0, playhead, totalDuration(), ...markersOf().map((m) => m.t)];
+    for (const c of allClips()) cand.push(c.start, clipEnd(c));
+    for (const x of cand) { const d = Math.abs(x - t); if (d < bd) { bd = d; best = x; } }
+    return best;
+  }
+  timeline.addEventListener('pointerdown', (e) => {
+    if (!markMode || e.button > 0) return;
+    markPressFired = false;
+    const inRuler = !!e.target.closest('#tlRuler');
+    if (!inRuler && !e.target.closest('#tlRows')) return;
+    e.stopPropagation();
+    closeMarkMenu();
+    const t = timeAtClientX(e.clientX);
+    if (inRuler) {
+      e.preventDefault();
+      const tol = (isCoarse ? 22 : 10) / pps;
+      const edge = mark && Math.abs(t - mark.t0) < tol ? 't0' : mark && Math.abs(t - mark.t1) < tol ? 't1' : null;
+      markDrag = { id: e.pointerId, x0: e.clientX, t, edge, anchor: edge ? (edge === 't0' ? mark.t1 : mark.t0) : snapMarkTime(t, e), active: !!edge };
+      return;
+    }
+    const row = e.target.closest('.tl-row');
+    markPress = { id: e.pointerId, x: e.clientX, y: e.clientY, t, track: row ? row.dataset.track : null, timer: 0 };
+    if (e.pointerType !== 'mouse') {
+      markPress.timer = setTimeout(() => {
+        const p = markPress;
+        markPress = null;
+        if (!p || !markHit(p.t)) return;
+        markPressFired = true;
+        if (settings.haptics && navigator.vibrate) { try { navigator.vibrate(20); } catch (err) { /* ignore */ } }
+        openMarkMenu(p.x, p.y);
+      }, 500);
+    }
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (markPress && e.pointerId === markPress.id && Math.hypot(e.clientX - markPress.x, e.clientY - markPress.y) > 8) { clearTimeout(markPress.timer); markPress = null; }
+    if (!markDrag || e.pointerId !== markDrag.id) return;
+    if (!markDrag.active) { if (Math.abs(e.clientX - markDrag.x0) < 5) return; markDrag.active = true; }
+    const r = timeline.getBoundingClientRect();
+    if (e.clientX > r.right - 20) timeline.scrollLeft += 12; else if (e.clientX < r.left + 20) timeline.scrollLeft -= 12;
+    const t = snapMarkTime(timeAtClientX(clamp(e.clientX, r.left, r.right)), e);
+    const a = markDrag.anchor;
+    mark = { t0: Math.min(a, t), t1: Math.max(a, t), track: markDrag.edge && mark ? mark.track : null };
+    renderMark();
+  });
+  const endMarkPress = (e) => {
+    if (markPress && e.pointerId === markPress.id) {
+      const p = markPress;
+      markPress = null;
+      clearTimeout(p.timer);
+      if (e.type === 'pointerup' && p.track && markHit(p.t)) {
+        mark.track = mark.track === p.track ? null : p.track;
+        markChanged();
+        const tr = mark.track && findTrack(mark.track);
+        toast(tr ? `Marked area: only ${trackLabel(tr)}.` : 'Marked area: all tracks.', 1600);
+      } else if (e.type === 'pointerup' && !mark) toast('Drag in the time ruler to mark an area.', 1800);
+    }
+    if (!markDrag || e.pointerId !== markDrag.id) return;
+    const d = markDrag;
+    markDrag = null;
+    if (!d.active) { if (e.type === 'pointerup') { pause(); seek(d.t); } return; }
+    if (mark && mark.t1 - mark.t0 < MARK_MIN) mark = null;
+    markChanged();
+  };
+  window.addEventListener('pointerup', endMarkPress);
+  window.addEventListener('pointercancel', endMarkPress);
+  // While marking, taps on the tracks don't select clips.
+  timeline.addEventListener('click', (e) => {
+    if (!markMode || !e.target.closest('#tlRows, #tlRuler')) return;
+    e.stopPropagation();
+    markPressFired = false;
+  }, true);
+  timeline.addEventListener('contextmenu', (e) => {
+    if (!markMode || !e.target.closest('#tlRows, #tlRuler')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (markPressFired) return; // the long press already opened it
+    if (markHit(timeAtClientX(e.clientX))) openMarkMenu(e.clientX, e.clientY);
+    else if (!isCoarse) toast(mark ? 'Right-click inside the marked area.' : 'Drag in the time ruler to mark an area first.', 1800);
+  }, true);
+  $('markBtn').addEventListener('click', () => setMarkMode(!markMode));
 
   // Pinch zoom (touch events so we can stop the browser from zooming the page)
   let pinch = null;
@@ -5915,7 +6181,7 @@
     const k = e.key.toLowerCase();
     if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
     else if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
-    else if (mod && k === 'c') { e.preventDefault(); copySelected(false); }
+    else if (mod && k === 'c') { e.preventDefault(); if (markMode && mark) copyMark(); else copySelected(false); }
     else if (mod && k === 'a') { e.preventDefault(); selectAll(); }
     else if (mod && k === 'v') {
       // The paste event decides (files in the clipboard win); if the browser
@@ -5928,8 +6194,8 @@
     else if (k === 's' || k === 'c') splitAtPlayhead();
     else if (k === 'm') toggleMuteClip();
     else if (k === 'i') addMarker();
-    else if (e.key === 'Escape') clearSelection();
-    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); }
+    else if (e.key === 'Escape') { if (markMode) { if (mark) clearMark(); else setMarkMode(false); } else clearSelection(); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (markMode && mark) deleteMark(); else deleteSelected(); }
     else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selClip()) { e.preventDefault(); nudge((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 0.01 : 0.1)); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? (pause(), seek(playhead - 1)) : frameStep(-1); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); e.shiftKey ? (pause(), seek(playhead + 1)) : frameStep(1); }
@@ -6005,7 +6271,7 @@
   function autoName() {
     const i = nameInfo();
     if (i.src) return [cleanFileName(baseName(i.src.name)) || 'video', ...i.changed].join('_');
-    return projectBase() + (exportState.scope === 'selected' ? '_clip' : '');
+    return projectBase() + (exportState.scope === 'selected' ? '_clip' : exportState.scope === 'marked' ? '_part' : '');
   }
   // Date for $Y…$s: recording date (metadata), else the file's date, else now.
   function nameDate() {
@@ -6468,13 +6734,15 @@
     }
   });
 
-  // Clips that go into the export: the whole timeline or only the selected clip.
+  // Clips that go into the export: the whole timeline, the marked area (the parts
+  // of the clips inside it) or only the selected clip.
   function exportClips() {
+    if (exportState.scope === 'marked') return mark ? allClips().map((c) => clipPiece(c, mark.t0, mark.t1)).filter(Boolean) : [];
     if (exportState.scope !== 'selected') return allClips();
     const c = selClip();
     return c ? [c] : [];
   }
-  const exportDuration = () => (exportState.scope === 'selected' ? (selClip() ? clipLen(selClip()) : 0) : totalDuration());
+  const exportDuration = () => (exportState.scope === 'selected' ? (selClip() ? clipLen(selClip()) : 0) : exportState.scope === 'marked' ? (mark ? mark.t1 - mark.t0 : 0) : totalDuration());
   // Is a clip's sound part of the export?
   function audibleClip(c) {
     if (muteAll || !isSoundClip(c) || c.muted || c.volume === 0 || !srcOf(c) || !srcOf(c).audioDecodable) return false;
@@ -6493,6 +6761,7 @@
 
   function updateEstimate() {
     if (exportState.scope === 'selected' && !exportClips().length) { $('estimate').textContent = 'Select a clip on the timeline to export only that clip.'; return; }
+    if (exportState.scope === 'marked' && !exportClips().length) { $('estimate').textContent = mark ? 'There is no clip in the marked area.' : 'Mark an area first: Mark in the toolbar, then drag in the time ruler.'; return; }
     if (!allClips().length) { $('estimate').textContent = ''; return; }
     const s = getExportSettings();
     const used = usedSources();
@@ -6555,9 +6824,21 @@
       if (still && c.kind === 'text') still.frameAt = (u) => renderTextCanvas(c, s.width, s.height, u).canvas;
       return { kind: c.kind, source: srcOf(c) || null, start, in: c.in, out: c.out, muted: true, still, tf: (still && still.tf) || c.tf, vFadeIn: c.vFadeIn || 0, vFadeOut: c.vFadeOut || 0, animIn: c.animIn, animOut: c.animOut, opacity: c.opacity };
     };
+    // Marked area: the parts of the clips inside it, moved to start at 0.
+    const cutExp = (e, a, b) => {
+      const end = e.start + (e.out - e.in), ns = Math.max(e.start, a), ne = Math.min(end, b);
+      if (ne - ns < CUT_EDGE) return null;
+      const da = ns - e.start, db = end - ne;
+      const r = { ...e, start: ns - a, in: e.in + da, out: e.out - db };
+      if (da > 1e-6) { delete r.tIn; trimFx(r, 'In', da); }
+      if (db > 1e-6) { delete r.tOut; trimFx(r, 'Out', db); }
+      return r;
+    };
+    const area = exportState.scope === 'marked' && mark ? { a: mark.t0, b: mark.t1 } : null;
     const sel = selClip();
     const expTracks = scopeSelected && sel
       ? [{ kind: sel.kind === 'audio' ? 'audio' : 'video', hidden: false, opacity: 1, muted: false, volume: 1, clips: [expClip(sel, 0)] }]
+      : area ? tracks.map((tr) => ({ kind: tr.kind || 'video', hidden: tr.hidden, opacity: tr.opacity, muted: tr.muted, volume: tr.volume, clips: tr.clips.filter((c) => clipPiece(c, area.a, area.b)).map((c) => cutExp(expClip(c, c.start, tr), area.a, area.b)).filter(Boolean) }))
       : tracks.map((tr) => ({ kind: tr.kind || 'video', hidden: tr.hidden, opacity: tr.opacity, muted: tr.muted, volume: tr.volume, clips: tr.clips.map((c) => expClip(c, c.start, tr)) }));
     const duration = exportDuration();
     const t0 = performance.now();
@@ -7179,7 +7460,7 @@
     $('resultBox').hidden = true;
     $('exportModal').hidden = true;
     setCreateButton(null);
-    undoStack = []; redoStack = []; clipboard = null; selectedId = null; selectedTrackId = null; playhead = 0;
+    undoStack = []; redoStack = []; clipboard = null; mark = null; selectedId = null; selectedTrackId = null; playhead = 0;
     for (const src of sources.values()) disposeSource(src);
     sources.clear();
     canvasState = defaultCanvas();
@@ -7324,7 +7605,7 @@
     // Undo/redo steps saved with the project (since 0.9.6).
     undoStack = savedUndo.slice(-settings.undoSteps).map(normTracks);
     redoStack = savedRedo.slice(-settings.undoSteps).map(normTracks);
-    clipboard = null; selectedId = null; selectedTrackId = null;
+    clipboard = null; mark = null; selectedId = null; selectedTrackId = null;
     exportName = cleanPattern(p.exportName || '');
     metaChoice = Object.assign(defaultMetaChoice(), p.metaChoice || {});
     projectFlags = { ...(p.projectFlags || {}) };

@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.17.0 — 2026-12-09 — Mark an area
+- New *Mark* tool: drag in the time ruler to mark an area, across all tracks or — tap a track inside it — only one track
+- Right-click or long-press the area: export just this area, make it a clip of its own, copy, cut out, or copy it to a new track
+- Export: new scope *Marked area* (*Selected clip only* is now called *Selected clip*)
+
 ### 0.16.2 — 2026-12-06 — File size warning
 - Max. file size: a warning shows when the size is too small for the video's length, and how big the file will really be
 - The logo also shows when Videcutto is opened from a local folder

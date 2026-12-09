@@ -151,6 +151,7 @@
       <button class="tool" id="copyBtn" title="Copy clip (Ctrl+C)"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><span>Copy</span></button>
       <button class="tool" id="pasteBtn" title="Paste at playhead (Ctrl+V)"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2"/><path d="M9 12h6M9 16h4"/></svg><span>Paste</span></button>
       <button class="tool" id="selectBtn" title="Select several clips (or long-press a clip; desktop: Ctrl/Shift + click, drag a frame)" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/><path d="M5 7l1.5 1.5L9 5.5M15 17l1.5 1.5 2.5-3"/></svg><span>Select</span></button>
+      <button class="tool" id="markBtn" title="Mark an area: drag in the time ruler, tap a track in it to use only that track; right-click or long-press it for export, copy, cut out …" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 4H5v16h3M16 4h3v16h-3"/><path d="M9 12h6"/></svg><span>Mark</span></button>
       <button class="tool" id="deleteBtn" title="Delete clip (Del)"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>Delete</span></button>
     </div>
     <span class="tool-sep"></span>
@@ -667,7 +668,8 @@
     </div>
     <div class="segment small scope" id="scopeToggle">
       <button type="button" class="seg-btn active" data-scope="all">Whole timeline</button>
-      <button type="button" class="seg-btn" data-scope="selected">Selected clip only</button>
+      <button type="button" class="seg-btn" data-scope="selected">Selected clip</button>
+      <button type="button" class="seg-btn" data-scope="marked" disabled>Marked area</button>
     </div>
     <div class="field">
       <label for="resSel">Resolution</label>
@@ -1177,6 +1179,7 @@
         <li><strong>Exact timing:</strong> the clip panel's <em>Start</em> field takes a time like <em>0:43.79</em>; the buttons below move a clip by ±1 s, ±0.1 s or ±0.01 s (desktop: Alt + ←/→, with Shift for 0.01 s). Clips on the magnetic main track follow their order instead.</li>
         <li><strong>Tap a clip to select it, then drag it.</strong> Unselected clips never move, so scrolling is safe.</li>
         <li><strong>Several clips:</strong> desktop — Ctrl/⌘ + click adds or removes a clip, Shift + click selects a range, drag a frame in an empty part of the timeline, Ctrl + A selects everything. Phones — long-press a clip or tap <em>Select</em>, then tap clips; <em>Done</em> ends it. Delete, copy/paste, cut, mute, volume &amp; fades, detach audio and moving work on all selected clips Several clips can be dragged together; clips of the magnetic main track move as a block. Crop, position and rotation apply to all selected pictures.</li>
+        <li><strong>Mark an area:</strong> tap <em>Mark</em> in the toolbar, then drag in the time ruler (drag an edge of the area to change it). It covers all tracks; tap a track inside the area to use only that track (tap it again for all). Right-click or long-press the area: <em>Export this area…</em>, <em>Make it a clip of its own</em> (cuts at both edges and selects the piece), <em>Copy</em>, <em>Cut out</em> (the main track closes the gap, other tracks keep it), <em>Copy to a new track</em>. Ctrl + C and Delete also work on the area; Esc removes it. Tap <em>Mark</em> again to stop.</li>
         <li><strong>Media</strong> (fold-out list in the settings column) shows every file of the project, also unused ones: tap one to select its clips, ＋ / ⧉ adds it again, 🗑 removes an unused file; on desktop drag it onto the timeline.</li>
         <li><strong>Trim:</strong> drag the blue handles at the start or end of the selected clip. On the magnetic main track the following clips move along; elsewhere a clip stops at its neighbours. Videos and sounds can't grow beyond their file; images and color clips can. The edges snap like dragged clips.</li>
         <li><strong>Cut</strong> splits the selected clip at the playhead (or the main track's clip under it).</li>
@@ -1236,7 +1239,7 @@
       <summary>Crop, position &amp; rotate</summary>
       <ul>
         <li>Select a clip and open a tab — the playhead jumps into the clip and you edit <strong>directly in the preview</strong>.</li>
-        <li><strong>Crop:</strong> drag the frame or its corners. <em>Use as canvas</em> makes the crop the video format — with <em>Selected clip only</em> you save just that section.</li>
+        <li><strong>Crop:</strong> drag the frame or its corners. <em>Use as canvas</em> makes the crop the video format — with <em>Selected clip</em> you save just that section.</li>
         <li><strong>In every tab</strong> (except Audio) a selected picture can be <strong>dragged in the preview</strong>; a tap next to it deselects it.</li>
         <li><strong>Phones:</strong> drag (after resting the finger a moment) = move, two fingers = size. <strong>Double-tap</strong> it for <em>Turn</em>: one finger turns around the centre, two fingers turn and size; double-tap again to move.</li>
         <li><strong>Mouse:</strong> drag = move · <kbd>Shift</kbd> = turn · <kbd>Ctrl</kbd> = size · <kbd>Shift</kbd>+<kbd>Ctrl</kbd> = free size (width and height apart) · <kbd>Shift</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd> = crop. Turning snaps to 45° steps — hold <kbd>Alt</kbd> for free.</li>
@@ -1252,7 +1255,7 @@
       <summary>Canvas &amp; creating the video</summary>
       <ul>
         <li><strong>Canvas</strong> sets the format and what fills empty space: a color or a blurred copy of the main track.</li>
-        <li><strong>Create video…</strong> opens the export window: file name, whole timeline or <em>Selected clip only</em> (needs a selected clip), resolution, quality, frame rate, codec.</li>
+        <li><strong>Create video…</strong> opens the export window: file name, whole timeline, <em>Selected clip</em> (needs a selected clip) or <em>Marked area</em> (needs a marked area), resolution, quality, frame rate, codec.</li>
         <li><em>Max. file size</em> may lower the resolution — tick <em>Keep resolution</em> to prevent it. Videos never get a higher bitrate than their source.</li>
         <li>The <strong>file name</strong> is automatic: for a single video it's the original name plus what changed (e.g. <code>_720p_small_30fps</code>). <strong>▾</strong> offers other names, tags to add and placeholders (<code>*</code>, <code>#</code>, <code>$Y$M$D</code>, <code>$P</code> …).</li>
         <li><strong>Metadata</strong> (recording date, place, camera) is kept automatically from the first clip's file — choose another file, own values or none with <em>Change…</em>, or leave out just the place. 🏷 in the Contents list does the same for a file.</li>

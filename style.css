@@ -810,3 +810,10 @@ body.picking #pvCanvas { cursor: crosshair !important; }
 #shInfo { overflow-wrap: anywhere; }
 #ciRange { touch-action: none; }
 #ciInfo, .trim-modal .modal-sub { overflow-wrap: anywhere; }
+
+/* Marked area (toolbar "Mark") */
+.mark-r { position: absolute; top: 0; height: 24px; box-sizing: border-box; background: rgba(255, 176, 32, .35); border-left: 2px solid #ffb020; border-right: 2px solid #ffb020; pointer-events: none; z-index: 1; }
+.mark-band { position: absolute; top: 0; bottom: 0; box-sizing: border-box; background: rgba(255, 176, 32, .16); border-left: 1px dashed #ffb020; border-right: 1px dashed #ffb020; pointer-events: none; z-index: 6; }
+.marking .tl-ruler { touch-action: none; cursor: col-resize; }
+.marking .tl-rows .clip { cursor: default; }
+.menu-hint { display: block; max-width: 240px; padding: 4px 12px 6px; font-size: 12px; color: var(--text-secondary); }
