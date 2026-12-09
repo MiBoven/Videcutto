@@ -278,7 +278,7 @@ The preview uses the browser's native `<video>` decoding; the export uses WebCod
 - `manifest.json` — PWA manifest
 - `netlify.toml` — security headers (no `Permissions-Policy` on purpose)
 - `favicon.ico` — at the repo root for crawlers
-- `icons/` — `logo.svg`, `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-512x512.png`
+- `icons/` — `logo.svg`, `og-image.png` (link preview, 1200×630), `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-512x512.png`
 - `CHANGELOG.md` — version history
 
 ## Browser support

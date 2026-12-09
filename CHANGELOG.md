@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.18.1 — 2026-12-10 — Link preview
+- The link preview image fills its frame — no more white corners
+- *Just cut it* shows a tooltip
+
 ### 0.18.0 — 2026-12-09 — More formats and frame rates
 - Export formats: MP4, MOV, MKV, WebM, GIF (no sound, max. 60 s, own size/frame rate/loop), MP3 and OGG (sound only)
 - Codecs follow the format: H.264, HEVC, VP9, AV1, VP8 (VP9/AV1 are encoded by the processor — slower; more parts at once)
