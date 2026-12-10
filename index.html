@@ -795,8 +795,10 @@
       <button class="icon small" id="ciClose" title="Close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <p class="modal-sub" id="ciInfo"></p>
+    <p class="hint ci-noplay" id="ciNoPlay" hidden></p>
     <div class="trim-video-wrap">
       <video id="ciVideo" playsinline preload="metadata" muted></video>
+      <canvas id="ciStill" hidden></canvas>
       <button class="tbtn play overlay-play" id="ciPlayBtn" aria-label="Play">
         <svg viewBox="0 0 24 24"><path class="fill" d="M8 5.5v13l10.5-6.5z"/></svg>
       </button>
@@ -1206,7 +1208,7 @@
       <summary>Getting started</summary>
       <ul>
         <li>Choose, drop or paste (Ctrl+V) videos and images on the start screen — each choice starts a <strong>new project</strong>. <em>Start with an empty canvas</em> begins with a color clip.</li>
-        <li><strong>Just cut it</strong> trims a video without re-encoding — in seconds, even huge files; the start snaps to keyframes, several parts are possible.</li>
+        <li><strong>Just cut it</strong> trims a video (MP4, MOV, MKV, WebM, AVI, FLV) without re-encoding — in seconds, even huge files; the start snaps to keyframes, several parts are possible.</li>
         <li>The <strong>installed app</strong> appears in the phone's share menu — share a video to Videcutto to start a project, cut it or convert it.</li>
         <li>Phones: <strong>Gallery</strong> is quick, <strong>Files</strong> keeps the original file names.</li>
         <li>Big videos can be <strong>pre-trimmed</strong> first — only the chosen part goes onto the timeline.</li>
@@ -1354,10 +1356,13 @@
 
 <script src="mp4.js"></script>
 <script src="mkv.js"></script>
+<script src="avi.js"></script>
+<script src="flv.js"></script>
 <script src="ogg.js"></script>
 <script src="gif.js"></script>
 <script src="meta.js"></script>
 <script src="render.js"></script>
+<script src="preview.js"></script>
 <script src="project.js"></script>
 <script src="zip.js"></script>
 <script src="app.js"></script>

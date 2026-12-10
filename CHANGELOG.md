@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.20.0 — 2026-12-10 — Just cut it with AVI and FLV
+- *Just cut it* also cuts AVI and FLV — without re-encoding; the result stays AVI / FLV
+- AVI: reads the OpenDML or old index (or scans the file), writes AVI 2.0 with an old-style index — cuts over 1 GB work; uncompressed sound is cut to the sample
+- FLV: classic and Enhanced FLV (H.265, AV1, VP9, Opus …); fresh metadata with length, size and keyframe table
+- Preview for formats the browser can't play: H.264/H.265 repacked into MP4 in memory, MJPEG as pictures, otherwise sound only — with a note why
+
 ### 0.19.0 — 2026-12-10 — Just cut it with MKV
 - *Just cut it* also cuts MKV and WebM files — without re-encoding, any codec; the result stays MKV / WebM
 - Track settings, date, title and tags are kept; length statistics of the original are dropped

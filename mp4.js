@@ -48,6 +48,34 @@
     }
   }
 
+  /**
+   * Streams a file made of parts to write(u8) in 4 MB pieces. A part is a
+   * Uint8Array or a lazy part { lazy: true, length, ref: { t: track, i } } whose
+   * bytes are read from `blob` at track.samples.offsets[i] (sizes[i] bytes), or
+   * { lazy: true, length, at } for a plain byte range at `at`.
+   */
+  async function writeParts(parts, blob, write, onProgress = () => {}) {
+    const total = parts.reduce((s, x) => s + x.length, 0);
+    const reader = new BlobReader(blob);
+    const BUF = 4 * 1024 * 1024;
+    const buf = new Uint8Array(BUF);
+    let fill = 0, written = 0;
+    const flush = async () => { if (fill) { await write(buf.slice(0, fill)); written += fill; fill = 0; onProgress(written / total); } };
+    const push = async (u8) => {
+      if (u8.length > BUF) { await flush(); await write(u8); written += u8.length; return; }
+      if (fill + u8.length > BUF) await flush();
+      buf.set(u8, fill); fill += u8.length;
+    };
+    for (const x of parts) {
+      if (!x.lazy) { await push(x); continue; }
+      if (x.at != null) { await push(await reader.read(x.at, x.length)); continue; }
+      const s = x.ref.t.samples;
+      await push(await reader.read(s.offsets[x.ref.i], s.sizes[x.ref.i]));
+    }
+    await flush();
+    return total;
+  }
+
   // Iterate child boxes inside a buffer region.
   function* boxes(u8, start = 0, end = u8.length) {
     const v = dv(u8);
@@ -898,11 +926,12 @@
         w.bytes(box('dOps', o.toU8()));
         return box('Opus', w.toU8());
       }
-      const asc = c.description && c.description.length ? c.description : buildAsc(c.sampleRate, c.channels);
-      const dsi = descriptor(0x05, asc);
+      // MP3 in MP4: object type 0x6B, no decoder-specific info.
+      const mp3 = c.codec === 'mp3';
+      const asc = mp3 ? null : c.description && c.description.length ? c.description : buildAsc(c.sampleRate, c.channels);
       const dcdW = new Writer();
-      dcdW.u8(0x40); dcdW.u8(0x15); dcdW.u24(0); dcdW.u32(c.bitrate || 128000); dcdW.u32(c.bitrate || 128000);
-      dcdW.bytes(dsi);
+      dcdW.u8(mp3 ? 0x6B : 0x40); dcdW.u8(0x15); dcdW.u24(0); dcdW.u32(c.bitrate || 128000); dcdW.u32(c.bitrate || 128000);
+      if (asc) dcdW.bytes(descriptor(0x05, asc));
       const dcd = descriptor(0x04, dcdW.toU8());
       const sl = descriptor(0x06, Uint8Array.of(0x02));
       const esW = new Writer();
@@ -1115,5 +1144,5 @@
     return { base, duration: end - base };
   }
 
-  global.MP4 = { demux, Muxer, BlobReader, keyframeBefore, presentationOrder, readSample, remuxRange, hevcCodecString, readMeta, parseDate, parseIso6709, formatDate, iso6709 };
+  global.MP4 = { demux, Muxer, BlobReader, writeParts, keyframeBefore, presentationOrder, readSample, remuxRange, hevcCodecString, readMeta, parseDate, parseIso6709, formatDate, iso6709 };
 })(typeof window !== 'undefined' ? window : globalThis);

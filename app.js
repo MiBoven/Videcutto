@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.19.0';
+  const VERSION = '0.20.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -452,7 +452,7 @@
     return new Promise((resolve) => {
       const inp = document.createElement('input');
       inp.type = 'file';
-      inp.accept = audioOnly === 'cut' ? (isCoarse ? 'video/*' : 'video/*,.mkv,.webm') : audioOnly === 'font' ? (isCoarse ? '*/*' : '.ttf,.otf,.woff,.woff2') : audioOnly ? (isCoarse && fileInput.accept === '*/*' ? '*/*' : 'audio/*,' + AUDIO_EXTS.join(',')) : fileInput.accept;
+      inp.accept = audioOnly === 'cut' ? (isCoarse ? 'video/*' : 'video/*,.mkv,.webm,.avi,.flv') : audioOnly === 'font' ? (isCoarse ? '*/*' : '.ttf,.otf,.woff,.woff2') : audioOnly ? (isCoarse && fileInput.accept === '*/*' ? '*/*' : 'audio/*,' + AUDIO_EXTS.join(',')) : fileInput.accept;
       inp.multiple = multiple;
       inp.addEventListener('change', () => resolve([...inp.files].map((file) => ({ file }))));
       inp.addEventListener('cancel', () => resolve([]));
@@ -922,24 +922,36 @@
   // re-encoding — fast even for very big files. The start can only be on a
   // keyframe; the end is exact. Metadata is kept.
   // ---------------------------------------------------------------------------
-  const cut = { src: null, demux: null, file: null, parts: [], active: 0, raf: 0, ctl: null, busy: false };
+  const cut = { src: null, demux: null, file: null, player: null, parts: [], active: 0, raf: 0, ctl: null, busy: false };
   const ciSnapIn = (t) => {
     const v = cut.demux.video;
     const k = MP4.keyframeBefore(v, t + 1e-6);
     return Math.max(cut.src.start, v.samples.pts[k]);
   };
   const ciBase = () => cleanFileName(baseName(cut.file.name)) || 'video';
-  // Output format follows the source: MP4 for MP4/MOV, MKV or WebM for Matroska.
-  const ciFmt = () => (cut.demux && cut.demux.container === 'mkv'
-    ? (cut.demux.webm ? { ext: 'webm', mime: 'video/webm', name: 'WebM video', remux: MKV.remuxRange } : { ext: 'mkv', mime: 'video/x-matroska', name: 'MKV video', remux: MKV.remuxRange })
-    : { ext: 'mp4', mime: 'video/mp4', name: 'MP4 video', remux: MP4.remuxRange });
+  // Output format follows the source: MP4 for MP4/MOV, else the same container.
+  const ciFmt = () => {
+    const c = cut.demux && cut.demux.container;
+    if (c === 'mkv') return cut.demux.webm ? { ext: 'webm', mime: 'video/webm', name: 'WebM video', remux: MKV.remuxRange } : { ext: 'mkv', mime: 'video/x-matroska', name: 'MKV video', remux: MKV.remuxRange };
+    if (c === 'avi') return { ext: 'avi', mime: 'video/x-msvideo', name: 'AVI video', remux: AVI.remuxRange };
+    if (c === 'flv') return { ext: 'flv', mime: 'video/x-flv', name: 'FLV video', remux: FLV.remuxRange };
+    return { ext: 'mp4', mime: 'video/mp4', name: 'MP4 video', remux: MP4.remuxRange };
+  };
   const ciName = (k) => (cut.parts.length > 1 || $('ciMulti').checked ? `${ciBase()}_cutit_part${String(k + 1).padStart(2, '0')}` : `${ciBase()}_cutit`) + '.' + ciFmt().ext;
-  const CUT_PICKER_TYPES = [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.mkv', '.webm'] } }];
-  // Matroska / WebM files start with the EBML magic number.
-  const isMatroska = async (file) => { const b = new Uint8Array(await file.slice(0, 4).arrayBuffer()); return b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3; };
-  async function probeMatroska(file) {
+  const CUT_PICKER_TYPES = [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.flv'] } }];
+  // The container by its first bytes: Matroska/WebM (EBML), AVI (RIFF … AVI), FLV — else MP4/MOV.
+  const sniffContainer = async (file) => {
+    const b = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const s = String.fromCharCode(...b);
+    if (b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3) return 'mkv';
+    if (s.startsWith('RIFF') && s.slice(8, 12) === 'AVI ') return 'avi';
+    if (s.startsWith('FLV')) return 'flv';
+    return null;
+  };
+  const CONTAINERS = { mkv: () => MKV, avi: () => AVI, flv: () => FLV };
+  async function probeContainer(file, kind) {
     try {
-      return { demux: await MKV.demux(file, busyProgress), audioDecodable: false };
+      return { demux: await CONTAINERS[kind]().demux(file, busyProgress), audioDecodable: false };
     } catch (e) {
       if (e && (e.name === 'AbortError' || e.name === 'NotReadableError')) throw e;
       throw new Error(`"${file.name}" couldn't be read: ${e.message}`);
@@ -951,14 +963,14 @@
       file = sel[0] && sel[0].file;
       if (!file) return;
     }
-    if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|mkv|webm)$/i.test(file.name)) { toast(`"${file.name}" isn't a video (MP4, MOV, MKV, WebM).`, 4000); return; }
+    if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|mkv|webm|avi|flv)$/i.test(file.name)) { toast(`"${file.name}" isn't a video (MP4, MOV, MKV, WebM, AVI, FLV).`, 4000); return; }
     let probed;
     // Reading can be cancelled (the result is then simply ignored).
     const ctl = new AbortController();
     showBusy('Reading video…', `${file.name} · ${fmtSize(file.size)}`, ctl);
     try {
-      const mkv = await isMatroska(file);
-      probed = await Promise.race([mkv ? probeMatroska(file) : probe(file), new Promise((res, rej) => ctl.signal.addEventListener('abort', () => rej(new DOMException('Cancelled', 'AbortError'))))]);
+      const kind = await sniffContainer(file);
+      probed = await Promise.race([kind ? probeContainer(file, kind) : probe(file), new Promise((res, rej) => ctl.signal.addEventListener('abort', () => rej(new DOMException('Cancelled', 'AbortError'))))]);
     } catch (e) {
       hideBusy();
       if (!(e && e.name === 'AbortError')) toast(`"${file.name}" can't be cut here: ${e && e.message ? e.message : e}`, 6000);
@@ -976,13 +988,30 @@
     $('ciProgress').hidden = true;
     $('ciGo').disabled = false;
     const video = $('ciVideo');
-    video.src = cut.src.url;
-    video.currentTime = start;
     const ds = Render.displaySize(cut.src);
-    video.parentElement.style.aspectRatio = `${ds.w} / ${ds.h}`;
-    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)} · ${ds.w}×${ds.h}`;
-    // Cutting copies the bytes and needs no decoder; only the preview depends on the browser.
-    video.onerror = () => { if (cut.src && video.getAttribute('src')) $('ciInfo').textContent += ' · This browser can\'t show a preview of this video — cutting still works.'; };
+    const wrap = video.parentElement;
+    wrap.style.aspectRatio = ds.w && ds.h ? `${ds.w} / ${ds.h}` : '16 / 9';
+    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}`;
+    $('ciNoPlay').hidden = true;
+    const legacy = cut.demux.container === 'avi' || cut.demux.container === 'flv';
+    // Size unknown (FLV without metadata): take it from the first picture.
+    video.onloadedmetadata = () => { if (!ds.w && video.videoWidth) wrap.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`; };
+    if (legacy) {
+      // Browsers can't play AVI/FLV: repack, draw or only play the sound (see preview.js).
+      showBusy('Preparing the preview…', file.name);
+      try { cut.player = await CutPreview.legacy(cut.demux, video, $('ciStill')); } catch (e) { console.error(e); cut.player = CutPreview.none(start, 'No preview for this video — cutting works anyway.'); } finally { hideBusy(); }
+      video.onerror = null;
+    } else {
+      video.hidden = false; $('ciStill').hidden = true;
+      video.src = cut.src.url;
+      video.currentTime = start;
+      cut.player = CutPreview.native(video);
+      // Cutting copies the bytes and needs no decoder; only the preview depends on the browser.
+      video.onerror = () => { if (cut.src && video.getAttribute('src')) { $('ciNoPlay').textContent = 'This browser can\'t show a preview of this video — cutting still works.'; $('ciNoPlay').hidden = false; } };
+    }
+    if (cut.player.hint) { $('ciNoPlay').textContent = cut.player.hint; $('ciNoPlay').hidden = false; }
+    $('ciPlayBtn').hidden = cut.player.canPlay === false;
+    cut.player.onupdate = ciUpdate;
     openModal('cutModal');
     ciUpdate();
   }
@@ -994,7 +1023,7 @@
     $('ciStartH').style.left = pct(p.in) + '%';
     $('ciEndH').style.left = pct(p.out) + '%';
     $('ciSels').replaceChildren(...cut.parts.map((q, k) => { const d = document.createElement('div'); d.className = 'range-sel' + (k === cut.active ? '' : ' other'); d.style.left = pct(q.in) + '%'; d.style.width = (pct(q.out) - pct(q.in)) + '%'; return d; }));
-    $('ciPos').style.left = pct(clamp($('ciVideo').currentTime, min, max)) + '%';
+    $('ciPos').style.left = pct(clamp(cut.player ? cut.player.time : min, min, max)) + '%';
     const share = (q) => ((q.out - q.in) / full) * cut.file.size;
     $('ciLen').innerHTML = `<strong>${fmtTime(p.out - p.in, false)}</strong><br>${fmtTime(p.in, false)} – ${fmtTime(p.out, false)} · ~${fmtSize(share(p))}`;
     $('ciKeyHint').textContent = p.in > min + 0.01 ? `Starts on the keyframe at ${fmtTime(p.in)} — without re-encoding a cut can only begin on a keyframe. The end is exact.` : 'The start can only be set to a keyframe (no re-encoding); the end is exact.';
@@ -1018,9 +1047,10 @@
   }
   {
     const range = $('ciRange'), video = $('ciVideo');
+    // cut.player: the <video> itself, or the AVI/FLV preview (preview.js).
     const timeFromX = (x) => { const r = range.getBoundingClientRect(); return cut.src.start + clamp((x - r.left) / r.width, 0, 1) * (cut.src.duration - cut.src.start); };
-    const seekTo = (t) => { if (video.fastSeek && Math.abs(video.currentTime - t) > 2) video.fastSeek(t); else video.currentTime = t; };
-    const stop = () => { video.pause(); cancelAnimationFrame(cut.raf); };
+    const seekTo = (t) => { if (cut.player) cut.player.seek(t); };
+    const stop = () => { if (cut.player) cut.player.pause(); cancelAnimationFrame(cut.raf); };
     const MINLEN = 0.3;
     const setIn = (t) => { const p = cut.parts[cut.active]; p.in = ciSnapIn(clamp(t, cut.src.start, p.out - MINLEN)); return p.in; };
     const setOut = (t) => { const p = cut.parts[cut.active]; p.out = clamp(t, p.in + MINLEN, cut.src.duration); return p.out; };
@@ -1062,22 +1092,24 @@
       const up = () => { range.removeEventListener('pointermove', move); range.removeEventListener('pointerup', up); range.removeEventListener('pointercancel', up); ciUpdate(); };
       range.addEventListener('pointermove', move); range.addEventListener('pointerup', up); range.addEventListener('pointercancel', up);
     });
-    video.addEventListener('seeked', ciUpdate);
     const loop = () => {
+      const pl = cut.player;
+      if (!pl) return;
       const p = cut.parts[cut.active];
-      if (video.currentTime >= p.out) { video.pause(); video.currentTime = p.out; }
+      if (pl.time >= p.out) { pl.pause(); pl.seek(p.out); }
       ciUpdate();
-      if (!video.paused) cut.raf = requestAnimationFrame(loop);
+      if (!pl.paused) cut.raf = requestAnimationFrame(loop);
     };
-    $('ciPlayBtn').addEventListener('click', () => {
-      if (!video.paused) { stop(); return; }
+    $('ciPlayBtn').addEventListener('click', async () => {
+      const pl = cut.player;
+      if (!pl) return;
+      if (!pl.paused) { stop(); return; }
       const p = cut.parts[cut.active];
-      if (video.currentTime < p.in || video.currentTime >= p.out - 0.05) video.currentTime = p.in;
-      video.muted = false;
-      video.play().then(() => { cut.raf = requestAnimationFrame(loop); }).catch(() => {});
+      if (pl.time < p.in || pl.time >= p.out - 0.05) await pl.seek(p.in);
+      Promise.resolve(pl.play()).then(() => { cancelAnimationFrame(cut.raf); cut.raf = requestAnimationFrame(loop); }).catch(() => {});
     });
-    $('ciSetStart').addEventListener('click', () => { setIn(video.currentTime); ciUpdate(); });
-    $('ciSetEnd').addEventListener('click', () => { setOut(video.currentTime); ciUpdate(); });
+    $('ciSetStart').addEventListener('click', () => { setIn(cut.player.time); ciUpdate(); });
+    $('ciSetEnd').addEventListener('click', () => { setOut(cut.player.time); ciUpdate(); });
     $('ciMulti').addEventListener('change', (e) => {
       $('ciParts').hidden = !e.target.checked;
       if (!e.target.checked) { cut.parts = [cut.parts[cut.active]]; cut.active = 0; }
@@ -1085,7 +1117,7 @@
     });
     $('ciZip').addEventListener('change', ciUpdate);
     $('ciAddPart').addEventListener('click', () => {
-      const t = video.currentTime;
+      const t = cut.player.time;
       const a = ciSnapIn(t);
       cut.parts.push({ in: a, out: Math.min(cut.src.duration, Math.max(a + 1, t + 10)) });
       cut.active = cut.parts.length - 1;
@@ -1100,9 +1132,10 @@
     const close = () => {
       if (cut.busy) { if (cut.ctl) cut.ctl.abort(); return; }
       stop();
+      if (cut.player) cut.player.destroy();
       video.removeAttribute('src'); video.load();
       if (cut.src && cut.src.url) URL.revokeObjectURL(cut.src.url);
-      cut.src = cut.demux = cut.file = null;
+      cut.src = cut.demux = cut.file = cut.player = null;
       closeModal('cutModal');
     };
     $('ciClose').addEventListener('click', close);
@@ -1111,7 +1144,7 @@
   }
   async function runCutIt() {
     if (cut.busy || !cut.src) return;
-    $('ciVideo').pause();
+    if (cut.player) cut.player.pause();
     const parts = cut.parts.map((p) => ({ ...p }));
     const single = parts.length === 1;
     const zip = !single && $('ciZip').checked;

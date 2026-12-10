@@ -193,10 +193,12 @@ The clip panel has four tabs — **Clip**, **Crop**, **Position**, **Rotate**. O
 
 ### Just cut it (start screen) — Beta
 - **Trim a video without re-encoding** — the picture and sound are copied as they are, so it takes seconds even for very big files (tens of GB) and the quality stays exactly the same. No project is created
-- Choose a video (MP4, MOV, M4V, **MKV, WebM**); drag the start and end handles, use *Start here* / *End here* at the playhead, or the arrow keys (start: previous/next keyframe; end: 1 s, with Shift 10 s). Play the selection with ▶
+- Choose a video (MP4, MOV, M4V, **MKV, WebM, AVI, FLV**); drag the start and end handles, use *Start here* / *End here* at the playhead, or the arrow keys (start: previous/next keyframe; end: 1 s, with Shift 10 s). Play the selection with ▶
 - The **start can only lie on a keyframe** (phones write one every 1–2 s): the start handle snaps to them and a note shows where the cut really begins. The **end is exact**
 - **Several parts** (optional): ＋ adds a part at the playhead, tap a part to edit it, the trash can removes it; each part becomes its own file `name_cutit_part01.mp4` …, by default all in **one ZIP** (`name_cutit.zip`)
 - MKV and WebM stay MKV / WebM (`name_cutit.mkv`): all codecs are copied as they are (H.264, HEVC, VP9, AV1, AAC, Opus, AC-3, FLAC …), plus date, title and tags; **chapters** are moved onto the cut (those outside it are dropped). The preview needs a browser that can play the file; cutting works anyway
+- **AVI and FLV** stay AVI / FLV. AVI is written as AVI 2.0 (OpenDML) with an old-style index too, so cuts over 1 GB work and old players still find their way; FLV gets fresh metadata (length, size, keyframe table for seeking). FLV with H.265/AV1/VP9 (*Enhanced FLV*, e.g. from OBS) is kept as it is. Uncompressed sound in AVI is cut to the sample
+- Browsers can't play AVI and FLV, so Videcutto builds the preview itself: **H.264 / H.265** are repacked into MP4 in memory and play normally (with AAC/MP3 sound, other sound plays alongside where possible); **MJPEG** (old cameras) shows the pictures one by one with the sound; for **Xvid/DivX** and other old codecs there's no picture, but you hear the sound. A note under the title says what the preview can do
 - One part is saved as `name_cutit.mp4` — on desktop Chrome/Edge straight into a file you choose (no copy in memory), elsewhere as a download (written to the browser's private storage first, removed again afterwards). All metadata of the original (date, place, camera) is kept
 - Progress and **Cancel**; the screen stays awake. Reading a big video can be cancelled too; the preview only loads what it needs
 - Tap **or drag** on the bar to move the playhead (red line)
@@ -267,6 +269,9 @@ The preview uses the browser's native `<video>` decoding; the export uses WebCod
 - `app.js` — UI logic
 - `mp4.js` — MP4/MOV demuxer and muxer, incl. reading/writing metadata (date, place, camera); MOV with uncompressed sound
 - `mkv.js` — Matroska / WebM writer (EBML, clusters per keyframe, cues) and reader for *Just cut it* (block index, lossless copy of a range)
+- `avi.js` — AVI reader (OpenDML / idx1 index or scan) and writer (AVI 2.0 with idx1) for *Just cut it*
+- `flv.js` — FLV reader and writer (incl. Enhanced FLV, AMF0 metadata) for *Just cut it*
+- `preview.js` — *Just cut it* preview: the browser's own player, or for AVI/FLV repacking into MP4, MJPEG pictures and sound
 - `ogg.js` — Ogg Opus writer (OGG export)
 - `gif.js` — animated GIF writer (median-cut palettes, dithering, LZW)
 - `vendor/lame.min.js` — lamejs MP3 encoder (LGPL), loaded on demand
@@ -284,7 +289,7 @@ The preview uses the browser's native `<video>` decoding; the export uses WebCod
 
 ## Browser support
 
-Requires WebCodecs: current **Chrome / Edge** (best support, incl. HEVC on most devices), **Safari 17+** and **Firefox 130+**. Firefox can't decode HEVC videos. Fragmented MP4 files (some screen recorders) and WebM/MKV input aren't supported yet in the editor (*Just cut it* reads MKV and WebM).
+Requires WebCodecs: current **Chrome / Edge** (best support, incl. HEVC on most devices), **Safari 17+** and **Firefox 130+**. Firefox can't decode HEVC videos. Fragmented MP4 files (some screen recorders) and WebM/MKV input aren't supported yet in the editor (*Just cut it* reads MKV, WebM, AVI and FLV).
 
 ## Privacy
 

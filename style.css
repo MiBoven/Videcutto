@@ -294,7 +294,9 @@ footer { text-align: center; color: var(--text-secondary); font-size: 12px; marg
 
 /* Trim dialog */
 .trim-video-wrap { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; max-height: 46vh; margin: 0 auto 14px; }
-.trim-video-wrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.trim-video-wrap video, .trim-video-wrap canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.trim-video-wrap [hidden] { display: none; }
+.ci-noplay { margin: -6px 0 10px; }
 .overlay-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); opacity: .9; }
 .range { position: relative; height: 36px; margin: 0 12px 8px; touch-action: none; }
 .range-track { position: absolute; left: 0; right: 0; top: 15px; height: 6px; background: var(--surface-2); border-radius: 3px; }

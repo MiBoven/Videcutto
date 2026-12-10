@@ -539,21 +539,7 @@
       if (!mux.audio.blocks.length) mux.audio = null;
     }
     const { parts } = mux.build();
-    const total = parts.reduce((s, x) => s + x.length, 0);
-    const reader = new global.MP4.BlobReader(d.blob);
-    const BUF = 4 * 1024 * 1024;
-    const buf = new Uint8Array(BUF);
-    let fill = 0, written = 0;
-    const flush = async () => { if (fill) { await write(buf.slice(0, fill)); written += fill; fill = 0; onProgress(written / total); } };
-    const push = async (u8) => {
-      if (u8.length > BUF) { await flush(); await write(u8); written += u8.length; return; }
-      if (fill + u8.length > BUF) await flush();
-      buf.set(u8, fill); fill += u8.length;
-    };
-    for (const x of parts) {
-      if (x.lazy) { const s = x.ref.t.samples; await push(await reader.read(s.offsets[x.ref.i], s.sizes[x.ref.i])); } else await push(x);
-    }
-    await flush();
+    await global.MP4.writeParts(parts, d.blob, write, onProgress);
     return { base, duration: end - base };
   }
 
