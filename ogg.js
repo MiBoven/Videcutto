@@ -3,7 +3,8 @@
  *
  * OGG.OpusMuxer takes Opus packets from WebCodecs' AudioEncoder and writes an
  * .ogg file: page 1 OpusHead, page 2 OpusTags, then the audio in pages of
- * about one second.
+ * about one second. OGG.page / OGG.opusTags write single pages (Just cut it:
+ * Opus sound copied into an .opus file).
  */
 (function (global) {
   'use strict';
@@ -22,6 +23,40 @@
     let c = 0;
     for (const p of parts) for (let i = 0; i < p.length; i++) c = ((c << 8) ^ CRC[((c >>> 24) ^ p[i]) & 255]) >>> 0;
     return c >>> 0;
+  }
+
+  /**
+   * One Ogg page: header + the packets (each whole on this page). Returns the
+   * parts in file order. flags: 2 = first page, 4 = last page.
+   */
+  function page(serial, packets, granule, flags, seq) {
+    // Lacing: every packet is split into 255-byte segments plus a final shorter one.
+    const lacing = [];
+    for (const p of packets) {
+      let n = p.length;
+      while (n >= 255) { lacing.push(255); n -= 255; }
+      lacing.push(n);
+    }
+    const h = new Uint8Array(27 + lacing.length);
+    const v = new DataView(h.buffer);
+    h.set(te.encode('OggS'));
+    h[4] = 0; h[5] = flags;
+    v.setBigInt64(6, BigInt(granule), true);
+    v.setUint32(14, serial, true);
+    v.setUint32(18, seq, true);
+    h[26] = lacing.length;
+    h.set(lacing, 27);
+    v.setUint32(22, crc32([h, ...packets]), true);
+    return [h, ...packets];
+  }
+  // OpusTags with just the vendor string.
+  function opusTags(vendorName = 'Videcutto') {
+    const vendor = te.encode(vendorName);
+    const tags = new Uint8Array(8 + 4 + vendor.length + 4);
+    tags.set(te.encode('OpusTags'));
+    new DataView(tags.buffer).setUint32(8, vendor.length, true);
+    tags.set(vendor, 12);
+    return tags;
   }
 
   class OpusMuxer {
@@ -48,35 +83,12 @@
       b[8] = 1; b[9] = this.channels; v.setUint16(10, 312, true); v.setUint32(12, this.inputRate, true); v.setInt16(16, 0, true); b[18] = 0;
       return b;
     }
-    _page(packets, granule, flags, seq) {
-      // Lacing: every packet is split into 255-byte segments plus a final shorter one.
-      const lacing = [];
-      for (const p of packets) {
-        let n = p.length;
-        while (n >= 255) { lacing.push(255); n -= 255; }
-        lacing.push(n);
-      }
-      const h = new Uint8Array(27 + lacing.length);
-      const v = new DataView(h.buffer);
-      h.set(te.encode('OggS'));
-      h[4] = 0; h[5] = flags;
-      v.setBigInt64(6, BigInt(granule), true);
-      v.setUint32(14, this.serial, true);
-      v.setUint32(18, seq, true);
-      h[26] = lacing.length;
-      h.set(lacing, 27);
-      v.setUint32(22, crc32([h, ...packets]), true);
-      return [h, ...packets];
-    }
+    _page(packets, granule, flags, seq) { return page(this.serial, packets, granule, flags, seq); }
     /** @param {number} duration seconds of real sound (trims the encoder's padding at the end) */
     finalize(duration) {
       const head = this._opusHead();
       const preSkip = head[10] | (head[11] << 8);
-      const vendor = te.encode('Videcutto');
-      const tags = new Uint8Array(8 + 4 + vendor.length + 4);
-      tags.set(te.encode('OpusTags'));
-      new DataView(tags.buffer).setUint32(8, vendor.length, true);
-      tags.set(vendor, 12);
+      const tags = opusTags();
       const out = [];
       let seq = 0;
       out.push(...this._page([head], 0, 0x02, seq++));
@@ -102,5 +114,5 @@
     }
   }
 
-  global.OGG = { OpusMuxer };
+  global.OGG = { OpusMuxer, page, opusTags };
 })(typeof window !== 'undefined' ? window : globalThis);

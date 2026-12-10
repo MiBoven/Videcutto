@@ -498,6 +498,11 @@
     const stsd = findBox(u8, 'stsd', stbl.data, stbl.end);
     const info = stsd ? parseStsd(u8, stsd, handler) : null;
     if (!info) return null;
+    // Language (ISO 639-2, packed; QuickTime's old numeric codes < 0x400 are skipped) and a track name that isn't a handler's default.
+    const lc = v.getUint16(mdhd.data + (mdVersion === 1 ? 32 : 20));
+    const lang = lc >= 0x400 ? String.fromCharCode(((lc >> 10) & 31) + 0x60, ((lc >> 5) & 31) + 0x60, (lc & 31) + 0x60) : '';
+    let hname = td.decode(u8.subarray(hdlr.data + 24, hdlr.end)).replace(/\0[\s\S]*$/, '').replace(/[\x00-\x1f]/g, '').trim();
+    if (/handler|core media|^(gpac|l-smash|iso media)/i.test(hname)) hname = '';
     let table = buildSampleTable(u8, stbl);
     if (!table.count && fragments && fragments.has(trackId)) table = fragments.get(trackId);
 
@@ -544,6 +549,8 @@
       duration: table.count ? maxEnd : 0,
       start: table.count ? minPts : 0,
     };
+    if (/^[a-z]{3}$/.test(lang) && lang !== 'und') track.lang = lang;
+    if (hname) track.name = hname;
     if (track.type === 'video') {
       track.rotation = rotation;
       // Display size before rotation is applied (tkhd may include pixel aspect).
@@ -724,19 +731,21 @@
     const mv = dv(moov);
     const movieTimescale = mvhd ? mv.getUint32(mvhd.data + (moov[mvhd.data] === 1 ? 20 : 12)) : 1000;
 
-    let video = null, audio = null;
+    let video = null;
+    const audios = []; // every sound track (Just cut it: sound only)
     for (const b of boxes(moov, inner.data, inner.end)) {
       if (b.type !== 'trak') continue;
       const t = parseTrak(moov, b, movieTimescale, fragments);
       if (!t || t.samples.count === 0) continue;
       if (t.type === 'video' && !video) video = t;
-      if (t.type === 'audio' && !audio) audio = t;
+      if (t.type === 'audio') audios.push(t);
     }
+    const audio = audios[0] || null;
     if (!video) throw new Error('No video track found');
     const duration = Math.max(video.duration, audio ? audio.duration : 0);
     let meta = {};
     try { meta = readMeta(moov); } catch (e) { meta = {}; }
-    return { reader, video, audio, duration, blob, fragmented: !!fragments, meta };
+    return { reader, video, audio, audios, duration, blob, fragmented: !!fragments, meta };
   }
 
   // Index of the last sample (in decode order) whose pts <= t. Samples are in
@@ -1054,6 +1063,7 @@
       };
 
       const ftyp = this.qt ? box('ftyp', (() => { const w = new Writer(); w.str('qt  '); w.u32(0x200); w.str('qt  '); return w.toU8(); })())
+        : !this.video ? box('ftyp', (() => { const w = new Writer(); w.str('M4A '); w.u32(0x200); w.str('M4A '); w.str('isom'); w.str('mp42'); return w.toU8(); })())
         : box('ftyp', (() => { const w = new Writer(); w.str('isom'); w.u32(0x200); w.str('isom'); w.str('iso2'); w.str(this.video && this.video.cfg.codec === 'hevc' ? 'hvc1' : 'avc1'); w.str('mp41'); return w.toU8(); })());
 
       // First pass to learn moov size (co64 entries are fixed-width).

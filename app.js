@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.20.2';
+  const VERSION = '0.21.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -922,8 +922,10 @@
   // re-encoding — fast even for very big files. The start can only be on a
   // keyframe; the end is exact. Metadata is kept.
   // ---------------------------------------------------------------------------
-  const cut = { src: null, demux: null, file: null, player: null, parts: [], active: 0, raf: 0, ctl: null, busy: false };
+  // mode: 'video' (the whole file) or 'sound' (only the chosen sound tracks, see soundcut.js).
+  const cut = { src: null, demux: null, file: null, player: null, parts: [], active: 0, raf: 0, ctl: null, busy: false, mode: 'video', sound: [], pick: new Set() };
   const ciSnapIn = (t) => {
+    if (cut.mode === 'sound') return t; // sound has no keyframes: any start
     const v = cut.demux.video;
     const k = MP4.keyframeBefore(v, t + 1e-6);
     return Math.max(cut.src.start, v.samples.pts[k]);
@@ -937,7 +939,51 @@
     if (c === 'flv') return { ext: 'flv', mime: 'video/x-flv', name: 'FLV video', remux: FLV.remuxRange };
     return { ext: 'mp4', mime: 'video/mp4', name: 'MP4 video', remux: MP4.remuxRange };
   };
-  const ciName = (k) => (cut.parts.length > 1 || $('ciMulti').checked ? `${ciBase()}_cutit_part${String(k + 1).padStart(2, '0')}` : `${ciBase()}_cutit`) + '.' + ciFmt().ext;
+  const ciSoundSel = () => cut.sound.filter((x) => x.plan && cut.pick.has(x.key));
+  // The files "Cut it" makes: one per part (video), or one per part and chosen sound track.
+  function ciJobs() {
+    const partTag = (k) => (cut.parts.length > 1 || $('ciMulti').checked ? `_part${String(k + 1).padStart(2, '0')}` : '');
+    if (cut.mode !== 'sound') {
+      const fmt = ciFmt();
+      return cut.parts.map((p, k) => ({ p, k, name: `${ciBase()}_cutit${partTag(k)}.${fmt.ext}`, ext: fmt.ext, mime: fmt.mime, desc: fmt.name }));
+    }
+    const tracks = ciSoundSel(), tagTrack = cut.sound.length > 1;
+    const jobs = [];
+    cut.parts.forEach((p, k) => tracks.forEach((x) => jobs.push({
+      p, k, x, ext: x.plan.ext, mime: x.plan.mime, desc: `${x.codec} sound`,
+      name: `${ciBase()}_cutit${partTag(k)}${tagTrack ? `_sound${x.n}${x.lang ? '_' + cleanFileName(x.lang) : ''}` : ''}.${x.plan.ext}`,
+    })));
+    return jobs;
+  }
+  // One line per sound track: number, language, name, codec, channels, rate → file type.
+  function ciRenderTracks() {
+    const list = $('ciTrackList');
+    list.hidden = cut.mode !== 'sound' || cut.sound.length < 2;
+    list.replaceChildren(...cut.sound.map((x) => {
+      const li = document.createElement('li');
+      li.className = x.plan ? '' : 'off';
+      const lab = document.createElement('label');
+      lab.className = 'check-row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.dataset.key = x.key; cb.checked = cut.pick.has(x.key); cb.disabled = !x.plan;
+      const sp = document.createElement('span');
+      sp.textContent = [`${x.n}`, x.langName, x.name && `"${x.name}"`].filter(Boolean).join(' · ');
+      const sm = document.createElement('small');
+      sm.textContent = [x.codec, x.chName, x.sampleRate && `${+(x.sampleRate / 1000).toFixed(1)} kHz`].filter(Boolean).join(' ') + (x.plan ? ` → .${x.plan.ext}` : ' — can\'t be saved on its own');
+      sp.append(sm);
+      lab.append(cb, sp);
+      li.append(lab);
+      return li;
+    }));
+  }
+  function ciSetMode(mode) {
+    cut.mode = mode;
+    $('ciMode').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    // Back to video: starts go to their keyframes again.
+    if (mode === 'video') for (const p of cut.parts) p.in = ciSnapIn(p.in);
+    ciRenderTracks();
+    ciUpdate();
+  }
   const CUT_PICKER_TYPES = [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.flv'] } }];
   // The container by its first bytes: Matroska/WebM (EBML), AVI (RIFF … AVI), FLV — else MP4/MOV.
   const sniffContainer = async (file) => {
@@ -983,6 +1029,14 @@
     cut.file = file;
     cut.parts = [{ in: start, out: v.duration }];
     cut.active = 0;
+    cut.mode = 'video';
+    try { cut.sound = await SoundCut.list(cut.demux); } catch (e) { console.error(e); cut.sound = []; }
+    // Preselected: the default sound track (else the first one that can be saved).
+    const first = cut.sound.find((x) => x.plan && x.isDefault) || cut.sound.find((x) => x.plan);
+    cut.pick = new Set(first ? [first.key] : []);
+    $('ciModeRow').hidden = !cut.sound.length;
+    $('ciMode').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === 'video'));
+    ciRenderTracks();
     $('ciMulti').checked = false;
     $('ciParts').hidden = true;
     $('ciProgress').hidden = true;
@@ -991,7 +1045,7 @@
     const ds = Render.displaySize(cut.src);
     const wrap = video.parentElement;
     wrap.style.aspectRatio = ds.w && ds.h ? `${ds.w} / ${ds.h}` : '16 / 9';
-    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}${cut.demux.trackCount > 2 ? ` · ${cut.demux.trackCount} tracks` : ''}`;
+    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}${cut.demux.trackCount > 2 ? ` · ${cut.demux.trackCount} tracks` : cut.sound.length > 1 ? ` · ${cut.sound.length} sound tracks` : ''}`;
     $('ciNoPlay').hidden = true;
     const legacy = cut.demux.container === 'avi' || cut.demux.container === 'flv';
     // Size unknown (FLV without metadata): take it from the first picture.
@@ -1024,9 +1078,14 @@
     $('ciEndH').style.left = pct(p.out) + '%';
     $('ciSels').replaceChildren(...cut.parts.map((q, k) => { const d = document.createElement('div'); d.className = 'range-sel' + (k === cut.active ? '' : ' other'); d.style.left = pct(q.in) + '%'; d.style.width = (pct(q.out) - pct(q.in)) + '%'; return d; }));
     $('ciPos').style.left = pct(clamp(cut.player ? cut.player.time : min, min, max)) + '%';
-    const share = (q) => ((q.out - q.in) / full) * cut.file.size;
-    $('ciLen').innerHTML = `<strong>${fmtTime(p.out - p.in, false)}</strong><br>${fmtTime(p.in, false)} – ${fmtTime(p.out, false)} · ~${fmtSize(share(p))}`;
-    $('ciKeyHint').textContent = p.in > min + 0.01 ? `Starts on the keyframe at ${fmtTime(p.in)} — without re-encoding a cut can only begin on a keyframe. The end is exact.` : 'The start can only be set to a keyframe (no re-encoding); the end is exact.';
+    const sound = cut.mode === 'sound';
+    // Expected size: share of the file (video), or the chosen tracks' bitrate (sound; unknown for Matroska read via its index).
+    const sel = sound ? ciSoundSel() : [];
+    const share = (q) => (sound ? (sel.length && sel.every((x) => x.bps) ? (sel.reduce((a, x) => a + x.bps, 0) / 8) * (q.out - q.in) : 0) : ((q.out - q.in) / full) * cut.file.size);
+    const est = (q) => (share(q) ? ` · ~${fmtSize(share(q))}` : '');
+    $('ciLen').innerHTML = `<strong>${fmtTime(p.out - p.in, false)}</strong><br>${fmtTime(p.in, false)} – ${fmtTime(p.out, false)}${est(p)}`;
+    $('ciKeyHint').textContent = sound ? 'Sound only: start and end are exact — sound has no keyframes. Nothing is re-encoded.'
+      : p.in > min + 0.01 ? `Starts on the keyframe at ${fmtTime(p.in)} — without re-encoding a cut can only begin on a keyframe. The end is exact.` : 'The start can only be set to a keyframe (no re-encoding); the end is exact.';
     const multi = $('ciMulti').checked;
     if (multi) {
       $('ciPartList').replaceChildren(...cut.parts.map((q, k) => {
@@ -1040,10 +1099,16 @@
         return li;
       }));
     }
-    $('ciOut').textContent = multi && cut.parts.length > 1
-      ? `→ ${cut.parts.length} files: ${ciName(0)} … ${ciName(cut.parts.length - 1)}${$('ciZip').checked ? ` in ${ciBase()}_cutit.zip` : ''}`
-      : `→ ${ciName(0)} · ~${fmtSize(share(p))}`;
-    $('ciGo').textContent = multi && cut.parts.length > 1 ? `Cut ${cut.parts.length} parts` : 'Cut it';
+    const jobs = ciJobs();
+    const one = cut.sound.length === 1 ? cut.sound[0] : null;
+    $('ciOut').textContent = !jobs.length
+      ? (one && !one.plan ? `This sound (${one.codec}) can't be saved on its own.` : 'Choose at least one sound track.')
+      : jobs.length > 1
+        ? `→ ${jobs.length} files: ${jobs[0].name} … ${jobs[jobs.length - 1].name}${$('ciZip').checked ? ` in ${ciBase()}_cutit.zip` : ''}`
+        : `→ ${jobs[0].name}${est(p)}`;
+    $('ciZipRow').hidden = jobs.length < 2;
+    $('ciGo').textContent = jobs.length < 2 ? 'Cut it' : sound ? `Cut ${jobs.length} files` : `Cut ${jobs.length} parts`;
+    if (!cut.busy) $('ciGo').disabled = !jobs.length;
   }
   {
     const range = $('ciRange'), video = $('ciVideo');
@@ -1070,7 +1135,8 @@
       e.preventDefault();
       const p = cut.parts[cut.active];
       const d = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1);
-      if (isStart) {
+      if (isStart && cut.mode === 'sound') seekTo(setIn(p.in + d));
+      else if (isStart) {
         // Jump to the previous/next keyframe.
         const v = cut.demux.video;
         let t = p.in;
@@ -1116,6 +1182,13 @@
       ciUpdate();
     });
     $('ciZip').addEventListener('change', ciUpdate);
+    $('ciMode').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b && !cut.busy && b.dataset.mode !== cut.mode) ciSetMode(b.dataset.mode); });
+    $('ciTrackList').addEventListener('change', (e) => {
+      const cb = e.target.closest('input[data-key]');
+      if (!cb) return;
+      if (cb.checked) cut.pick.add(cb.dataset.key); else cut.pick.delete(cb.dataset.key);
+      ciUpdate();
+    });
     $('ciAddPart').addEventListener('click', () => {
       const t = cut.player.time;
       const a = ciSnapIn(t);
@@ -1146,14 +1219,16 @@
   async function runCutIt() {
     if (cut.busy || !cut.src) return;
     if (cut.player) cut.player.pause();
-    const parts = cut.parts.map((p) => ({ ...p }));
-    const single = parts.length === 1;
+    const jobs = ciJobs().map((j) => ({ ...j, p: { ...j.p } }));
+    if (!jobs.length) return;
+    const single = jobs.length === 1;
     const zip = !single && $('ciZip').checked;
+    const sound = cut.mode === 'sound';
     const fmt = ciFmt();
     // Desktop, one file: write straight into a file you choose (fine for huge files).
     let handle = null;
     if (single && window.showSaveFilePicker) {
-      try { handle = await window.showSaveFilePicker({ suggestedName: ciName(0), types: [{ description: fmt.name, accept: { [fmt.mime]: ['.' + fmt.ext] } }] }); } catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
+      try { handle = await window.showSaveFilePicker({ suggestedName: jobs[0].name, types: [{ description: jobs[0].desc, accept: { [jobs[0].mime]: ['.' + jobs[0].ext] } }] }); } catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
     }
     cut.busy = true;
     cut.ctl = new AbortController();
@@ -1166,24 +1241,28 @@
     try { if (navigator.wakeLock) lock = await navigator.wakeLock.request('screen'); } catch (e) { lock = null; }
     const temps = [];
     const outputs = [];
+    // Sound from Matroska read via its index: the blocks of a part are indexed once for all its tracks.
+    const caches = cut.parts.map(() => ({}));
+    const meta = cut.demux.meta || null;
     try {
-      for (let k = 0; k < parts.length; k++) {
-        const p = parts[k];
-        const name = ciName(k);
+      for (let k = 0; k < jobs.length; k++) {
+        const job = jobs[k], p = job.p, name = job.name;
+        const run = (w, prog) => (job.x
+          ? SoundCut.write(cut.demux, job.x, p.in, p.out, w, prog, { cache: caches[job.k], meta })
+          : fmt.remux(cut.demux, p.in, p.out, w, prog, { exactEnd: true, meta }));
         const prog = (f) => {
           if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-          const all = (k + f) / parts.length;
+          const all = (k + f) / jobs.length;
           $('ciFill').style.width = (all * 100).toFixed(1) + '%';
           // Time left: from the pace so far (first after a few seconds, then once a second).
           const now = performance.now(), el = (now - t0) / 1000;
           if (all > 0.01 && el > 4 && now - etaAt > 1000) { etaAt = now; eta = ciTimeLeft((el * (1 - all)) / all); }
-          $('ciProgLabel').textContent = (parts.length > 1 ? `Cutting part ${k + 1} of ${parts.length}… ${Math.floor(f * 100)} %` : `Cutting… ${Math.floor(f * 100)} %`) + (eta ? ` · ${eta}` : '');
+          $('ciProgLabel').textContent = (jobs.length > 1 ? `Cutting ${sound ? 'file' : 'part'} ${k + 1} of ${jobs.length}… ${Math.floor(f * 100)} %` : `Cutting… ${Math.floor(f * 100)} %`) + (eta ? ` · ${eta}` : '');
         };
-        const opts = { exactEnd: true, meta: cut.demux.meta || null };
         if (handle) {
           const w = await handle.createWritable();
           try {
-            await fmt.remux(cut.demux, p.in, p.out, (u8) => w.write(u8), prog, opts);
+            await run((u8) => w.write(u8), prog);
             // The browser writes into a temporary file and only now moves (and checks) it: big files take a while.
             $('ciProgLabel').textContent = 'Saving the file… the browser finishes it now, which can take a minute or two for big files.';
             $('ciFill').classList.add('busy');
@@ -1192,14 +1271,14 @@
           const f = await handle.getFile();
           outputs.push({ name: handle.name, size: f.size, saved: true });
         } else if (Project.canCopy()) {
-          const tmp = `cutit-${Date.now().toString(36)}-${k}.${fmt.ext}`;
-          const f = await Project.writeCopy(tmp, (write) => fmt.remux(cut.demux, p.in, p.out, write, prog, opts));
+          const tmp = `cutit-${Date.now().toString(36)}-${k}.${job.ext}`;
+          const f = await Project.writeCopy(tmp, (write) => run(write, prog));
           temps.push(tmp);
           outputs.push({ name, blob: f, size: f.size });
         } else {
           const chunks = [];
-          await fmt.remux(cut.demux, p.in, p.out, async (u8) => { chunks.push(u8); }, prog, opts);
-          const b = new Blob(chunks, { type: fmt.mime });
+          await run(async (u8) => { chunks.push(u8); }, prog);
+          const b = new Blob(chunks, { type: job.mime });
           outputs.push({ name, blob: b, size: b.size });
         }
       }
@@ -1210,7 +1289,7 @@
       } else for (const o of outputs) if (o.blob) downloadBlob(o.blob, o.name);
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       const total = outputs.reduce((a, o) => a + o.size, 0);
-      toast(`Done in ${secs} s: ${outputs.length === 1 ? outputs[0].name : outputs.length + ' parts'} (${fmtSize(total)})${handle ? ' saved.' : ' — see your downloads.'}`, 5000);
+      toast(`Done in ${secs} s: ${outputs.length === 1 ? outputs[0].name : outputs.length + (sound ? ' files' : ' parts')} (${fmtSize(total)})${handle ? ' saved.' : ' — see your downloads.'}`, 5000);
       $('ciProgLabel').textContent = `Done in ${secs} s · ${fmtSize(total)}`;
     } catch (e) {
       if (e && e.name === 'AbortError') toast('Cancelled.', 2000);

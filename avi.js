@@ -1,7 +1,7 @@
 /*
  * Videcutto — AVI reader and writer for Just cut it (no dependencies).
  *
- * AVI.demux indexes the first video and audio stream of an AVI file from its
+ * AVI.demux indexes the first video stream and every audio stream of an AVI file from its
  * index — OpenDML (indx → ix##), else idx1, else by scanning the movi lists —
  * in the same shape as MP4.demux, so the cut logic works the same.
  * AVI.remuxRange copies a range of chunks 1:1 into a new AVI: AVI 1.0 with
@@ -140,15 +140,16 @@
       }
     }
     const vS = streams.find((s) => s.type === 'vids' && s.codec);
-    const aS = streams.find((s) => s.type === 'auds' && s.codec);
+    // Every sound stream is indexed (Just cut it: sound only); the first one goes into a cut video.
+    const auds = streams.filter((s) => s.type === 'auds' && s.codec);
     if (!vS) throw new Error('No video track found');
-    const want = new Map([vS, aS].filter(Boolean).map((s) => [s.index, { off: [], size: [], key: [], hasKey: false }]));
+    const want = new Map([vS, ...auds].map((s) => [s.index, { off: [], size: [], key: [], hasKey: false }]));
     const ckStream = (ck) => (/^\d\d(dc|db|wb)$/.test(ck) ? +ck.slice(0, 2) : -1);
 
     // 1. OpenDML index: indx (index of indexes) → ix## (index of chunks).
     let indexed = false;
     try {
-      for (const s of [vS, aS]) {
+      for (const s of [vS, ...auds]) {
         if (!s || !s.indx || s.indx.length < 24) continue;
         const v = dvOf(s.indx);
         if (v.getUint16(0, true) !== 4 || s.indx[3] !== 0) continue;
@@ -261,13 +262,15 @@
         else track.nal = 'annexb';
       } else {
         Object.assign(track, { sampleRate: s.sampleRate || 48000, channels: s.channels || 2, bits: s.bits, blockAlign: s.blockAlign, description: s.codec === 'aac' ? s.extra : null });
+        const strn = s.raw.find((r) => r.id === 'strn');
+        if (strn) { const n = td.decode(strn.body).replace(/\0[\s\S]*$/, '').trim(); if (n) track.name = n; }
       }
       return track;
     };
-    const video = build(vS, true), audio = build(aS, false);
+    const video = build(vS, true), audios = auds.map((s) => build(s, false)).filter(Boolean), audio = audios[0] || null;
     if (!video) throw new Error('No video frames found');
     onProgress(1);
-    return { container: 'avi', reader: R, video, audio, duration: Math.max(video.duration, audio ? audio.duration : 0), blob, meta: {}, avih, odml };
+    return { container: 'avi', reader: R, video, audio, audios, duration: Math.max(video.duration, audio ? audio.duration : 0), blob, meta: {}, avih, odml };
   }
 
   // --- Writer ----------------------------------------------------------------

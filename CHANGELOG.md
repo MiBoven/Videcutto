@@ -1,5 +1,12 @@
 # Changelog
 
+### 0.21.0 — 2026-12-10 — Just cut it: sound only
+- *Just cut it* can save **only the sound** (Save: Video / Sound only) — without re-encoding, start and end exact (sound has no keyframes)
+- Several sound tracks: pick one or several from a list with language, name, codec and channels; each becomes its own file, several files as one ZIP — also with several parts
+- File type by codec: AAC → M4A, MP3 / MP2 / AC-3 / E-AC-3 / DTS / TrueHD → plain stream, Opus → .opus, FLAC → .flac, uncompressed and AVI sound → WAV (to the sample); others stay MKA / WebM / MOV
+- Usually faster than cutting the video: only the sound is written (MP4: only read)
+- MP4/MOV and AVI files now show all their sound tracks (before: only the first)
+
 ### 0.20.2 — 2026-12-10 — Just cut it keeps every track
 - *Just cut it* keeps **all tracks** of an MKV/WebM: every sound track (languages, commentary), subtitles and further video tracks — before, only the first video and sound track were copied
 - Subtitles keep how long they are shown

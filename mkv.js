@@ -73,6 +73,8 @@
     Cues: 0x1C53BB6B, CuePoint: 0xBB, CueTime: 0xB3, CueTrackPositions: 0xB7, CueTrack: 0xF7, CueClusterPosition: 0xF1,
     BlockGroup: 0xA0, Block: 0xA1, ReferenceBlock: 0xFB, BlockDuration: 0x9B, Title: 0x7BA9,
     DisplayWidth: 0x54B0, DisplayHeight: 0x54BA, DisplayUnit: 0x54B2, Tags: 0x1254C367, Chapters: 0x1043A770, Attachments: 0x1941A469,
+    Language: 0x22B59C, LanguageBCP47: 0x22B59D, Name: 0x536E, FlagDefault: 0x88, BitDepth: 0x6264,
+    ContentEncodings: 0x6D80, ContentEncoding: 0x6240, ContentCompression: 0x5034, ContentCompAlgo: 0x4254, ContentCompSettings: 0x4255, ContentEncryption: 0x5035,
     EditionEntry: 0x45B9, EditionFlagOrdered: 0x45DD, ChapterAtom: 0xB6, ChapterTimeStart: 0x91, ChapterTimeEnd: 0x92,
   };
 
@@ -263,7 +265,8 @@
   const strOf = (u8, e) => utf8.decode(u8.subarray(e.data, e.end)).replace(/\0+$/, '');
 
   function parseTrack(u8, entry) {
-    const t = { number: 0, type: 0, codecId: '', priv: null, defaultDuration: 0, raw: [] };
+    const t = { number: 0, type: 0, codecId: '', priv: null, defaultDuration: 0, raw: [], isDefault: true };
+    let lang = 'eng', lang47 = ''; // Language defaults to English (Matroska spec)
     for (const e of children(u8, entry.data, entry.end)) {
       if (e.id !== ID.TrackNumber) t.raw.push(u8.slice(e.start, e.end));
       if (e.id === ID.TrackNumber) t.number = uintOf(u8, e);
@@ -271,6 +274,27 @@
       else if (e.id === ID.CodecID) t.codecId = strOf(u8, e);
       else if (e.id === ID.CodecPrivate) t.priv = u8.slice(e.data, e.end);
       else if (e.id === ID.DefaultDuration) t.defaultDuration = uintOf(u8, e) / 1e9;
+      else if (e.id === ID.Language) lang = strOf(u8, e);
+      else if (e.id === ID.LanguageBCP47) lang47 = strOf(u8, e);
+      else if (e.id === ID.Name) t.name = strOf(u8, e).trim();
+      else if (e.id === ID.FlagDefault) t.isDefault = !!uintOf(u8, e);
+      else if (e.id === ID.ContentEncodings) {
+        // Header stripping (algo 3) can be undone by putting the bytes back; zlib, bzip, LZO or encryption can't (here).
+        for (const ce of children(u8, e.data, e.end)) {
+          if (ce.id !== ID.ContentEncoding) continue;
+          for (const x of children(u8, ce.data, ce.end)) {
+            if (x.id === ID.ContentEncryption) t.comp = { encrypted: true };
+            else if (x.id === ID.ContentCompression && !(t.comp && t.comp.encrypted)) {
+              const c = { algo: 0, settings: null };
+              for (const y of children(u8, x.data, x.end)) {
+                if (y.id === ID.ContentCompAlgo) c.algo = uintOf(u8, y);
+                else if (y.id === ID.ContentCompSettings) c.settings = u8.slice(y.data, y.end);
+              }
+              t.comp = c;
+            }
+          }
+        }
+      }
       else if (e.id === ID.Video) {
         for (const c of children(u8, e.data, e.end)) {
           if (c.id === ID.PixelWidth) t.width = uintOf(u8, c);
@@ -283,9 +307,11 @@
         for (const c of children(u8, e.data, e.end)) {
           if (c.id === ID.SamplingFrequency) t.sampleRate = Math.round(floatOf(u8, c));
           else if (c.id === ID.Channels) t.channels = uintOf(u8, c);
+          else if (c.id === ID.BitDepth) t.bits = uintOf(u8, c);
         }
       }
     }
+    t.lang = lang47 || lang;
     // Codec as WebCodecs names it (only informative here: blocks are copied, not decoded).
     const p = t.priv, id = t.codecId;
     if (id === 'V_MPEG4/ISO/AVC') { t.codec = 'avc'; t.codecString = p && p.length > 3 ? `avc1.${hex2(p[1])}${hex2(p[2])}${hex2(p[3])}` : 'avc1.640028'; t.description = p; }
@@ -486,6 +512,7 @@
   function trackInfo(t, isVideo, extra) {
     const track = {
       id: t.number, type: isVideo ? 'video' : 'audio', codec: t.codec, codecString: t.codecString, codecId: t.codecId, description: t.description,
+      priv: t.priv, lang: t.lang, name: t.name, isDefault: t.isDefault, comp: t.comp, bits: t.bits,
       raw: (() => { const len = t.raw.reduce((s, x) => s + x.length, 0); const r = new Uint8Array(len); let o = 0; for (const x of t.raw) { r.set(x, o); o += x.length; } return r; })(),
       ...extra,
     };
@@ -588,7 +615,9 @@
     const oT = tracks.filter((t) => t !== vT && t !== aT && (t.type === 1 || t.type === 2 || t.type === 17));
     const result = (video, audio, duration, sparse, others = []) => {
       onProgress(1);
-      return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, others, trackCount: 1 + (aT ? 1 : 0) + oT.length, duration, blob, meta: {}, infoExtra, tags, chapters, tsScale, sparse };
+      // All sound tracks as they are listed (Just cut it: sound only); their blocks come from audio/others or indexRange.
+      const soundTracks = tracks.filter((t) => t.type === 2).map((t) => trackInfo(t, false, { samples: { count: 0 }, start: 0, duration: 0 }));
+      return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, others, soundTracks, trackCount: 1 + (aT ? 1 : 0) + oT.length, duration, blob, meta: {}, infoExtra, tags, chapters, tsScale, sparse };
     };
     const buildOthers = (blocks) => oT.map((t) => buildTrack(t, blocks.get(t.number), tsScale, t.type === 1)).filter(Boolean);
 
@@ -661,23 +690,31 @@
    * starts at the keyframe before tIn; with opts.exactEnd it ends right after the
    * last frame before tOut. Tracks, codec data, date, title and tags are kept.
    */
+  /**
+   * Only keyframes known (Cues, `d.sparse`): index the blocks of every track in the
+   * clusters around [tIn, tOut] — from one keyframe before the start (sound) to a
+   * second past the end (reordered frames). Returns { video, audio, others }.
+   */
+  async function indexRange(d, tIn, tOut, onProgress = () => {}) {
+    const S = d.sparse, ks = d.video.samples;
+    let i0 = global.MP4.keyframeBefore(d.video, tIn);
+    i0 = Math.max(0, i0 - 1);
+    let i1 = i0 + 1;
+    while (i1 < ks.count && ks.pts[i1] < tOut + 1) i1++;
+    const to = i1 < ks.count ? ks.offsets[i1] : S.segEnd;
+    const F = opener(d.blob);
+    const blocks = newBlocks([S.vT, S.aT, ...S.oT]);
+    await F.scanClusters(ks.offsets[i0], to, blocks, onProgress);
+    const video = buildTrack(S.vT, blocks.get(S.vT.number), d.tsScale, true);
+    const audio = S.aT ? buildTrack(S.aT, blocks.get(S.aT.number), d.tsScale, false) : null;
+    const others = S.oT.map((t) => buildTrack(t, blocks.get(t.number), d.tsScale, t.type === 1)).filter(Boolean);
+    return { video, audio, others };
+  }
+
   async function remuxRange(d, tIn, tOut, write, onProgress = () => {}) {
     if (d.sparse) {
-      // Only keyframes known (Cues): index the clusters of the range first —
-      // from one keyframe before the start (sound) to a second past the end (reordered frames).
-      const S = d.sparse, ks = d.video.samples;
-      let i0 = global.MP4.keyframeBefore(d.video, tIn);
-      i0 = Math.max(0, i0 - 1);
-      let i1 = i0 + 1;
-      while (i1 < ks.count && ks.pts[i1] < tOut + 1) i1++;
-      const to = i1 < ks.count ? ks.offsets[i1] : S.segEnd;
-      const F = opener(d.blob);
-      const blocks = newBlocks([S.vT, S.aT, ...S.oT]);
-      await F.scanClusters(ks.offsets[i0], to, blocks, (f) => onProgress(f * 0.2));
-      const video = buildTrack(S.vT, blocks.get(S.vT.number), d.tsScale, true);
+      const { video, audio, others } = await indexRange(d, tIn, tOut, (f) => onProgress(f * 0.2));
       if (!video) throw new Error('No video frames in this part');
-      const audio = S.aT ? buildTrack(S.aT, blocks.get(S.aT.number), d.tsScale, false) : null;
-      const others = S.oT.map((t) => buildTrack(t, blocks.get(t.number), d.tsScale, t.type === 1)).filter(Boolean);
       return remuxRange({ ...d, video, audio, others, sparse: null }, tIn, tOut, write, (f) => onProgress(0.2 + f * 0.8));
     }
     const v = d.video, a = d.audio, vs = v.samples;
@@ -719,5 +756,30 @@
     return { base, duration: end - base };
   }
 
-  global.MKV = { Muxer, demux, remuxRange, cutChapters };
+  /**
+   * Just cut it, sound only: copy the blocks of one sound track `t` (with its
+   * blocks indexed) in [tIn, tOut] 1:1 into a Matroska / WebM file of its own —
+   * for codecs that have no plainer file of their own (Vorbis, ALAC …).
+   * Date, title, tags and the chapters of the cut are kept.
+   */
+  async function remuxSound(d, t, tIn, tOut, write, onProgress = () => {}) {
+    const s = t.samples;
+    const mux = new Muxer({ webm: d.webm, video: null, audio: { raw: t.raw, n: 1 } });
+    let base = null, end = 0;
+    for (let i = 0; i < s.count; i++) {
+      if (s.pts[i] + s.dur[i] <= tIn + 1e-6 || s.pts[i] >= tOut - 1e-6) continue;
+      if (base == null) base = s.pts[i];
+      mux.addLazy('audio', s.sizes[i], s.pts[i] - base, s.dur[i], true, { t, i }, s.flags[i]);
+      end = Math.max(end, s.pts[i] + s.dur[i]);
+    }
+    if (base == null) throw new Error('No sound in this part');
+    mux.infoExtra = d.infoExtra;
+    mux.tags = d.tags;
+    mux.chapters = d.chapters ? cutChapters(d.chapters, base, end, d.duration) : null;
+    const { parts } = mux.build();
+    await global.MP4.writeParts(parts, d.blob, write, onProgress);
+    return { base, duration: end - base };
+  }
+
+  global.MKV = { Muxer, demux, remuxRange, indexRange, remuxSound, cutChapters };
 })(typeof window !== 'undefined' ? window : globalThis);

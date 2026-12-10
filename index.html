@@ -816,12 +816,20 @@
       <button class="btn-chip" id="ciSetEnd">End here ⇥</button>
     </div>
     <p class="hint" id="ciKeyHint"></p>
+    <div class="ci-mode-row" id="ciModeRow" hidden>
+      <span>Save</span>
+      <div class="segment small" id="ciMode">
+        <button type="button" class="seg-btn active" data-mode="video">Video</button>
+        <button type="button" class="seg-btn" data-mode="sound">Sound only</button>
+      </div>
+    </div>
+    <ul class="ci-tracks" id="ciTrackList" hidden></ul>
     <label class="check-row"><input type="checkbox" id="ciMulti"> Several parts (each saved as its own file)</label>
     <div id="ciParts" hidden>
       <ul class="ci-parts" id="ciPartList"></ul>
       <button type="button" class="btn-chip" id="ciAddPart">＋ Add a part at the playhead</button>
-      <label class="check-row"><input type="checkbox" id="ciZip" checked> As one ZIP file</label>
     </div>
+    <label class="check-row" id="ciZipRow" hidden><input type="checkbox" id="ciZip" checked> As one ZIP file</label>
     <p class="hint" id="ciOut"></p>
     <div class="progress" id="ciProgress" hidden>
       <div class="progress-bar"><div class="progress-fill" id="ciFill"></div></div>
@@ -1359,6 +1367,7 @@
 <script src="avi.js"></script>
 <script src="flv.js"></script>
 <script src="ogg.js"></script>
+<script src="soundcut.js"></script>
 <script src="gif.js"></script>
 <script src="meta.js"></script>
 <script src="render.js"></script>
