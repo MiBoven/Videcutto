@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.21.1';
+  const VERSION = '0.21.2';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------

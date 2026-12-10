@@ -135,7 +135,7 @@ button.icon.small svg { width: 16px; height: 16px; }
 .btn-secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
 .btn-primary:active, .btn-secondary:active { opacity: .85; }
 .btn-primary:disabled { opacity: .5; cursor: default; }
-.wide { width: 100%; display: flex; margin-bottom: 12px; }
+.wide:not(body) { width: 100%; display: flex; margin-bottom: 12px; } /* body.wide = the wide editor layout, not this */
 .btn-row { display: flex; gap: 8px; margin-top: 12px; }
 .link-btn { background: none; border: none; color: var(--accent); font-size: 13px; font-weight: 600; cursor: pointer; padding: 6px; }
 .link-btn.danger { color: var(--danger); }

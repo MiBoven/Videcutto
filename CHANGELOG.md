@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.21.2 — 2026-12-10 — Start screen layout, export watchdog
+- Desktop: the start screen kept the wide editor layout after leaving a project (header and list side by side)
+- Export: when no frame gets done for 5 s, the browser console says what each part waits for (decoders, encoder) — to find the hangs
+
 ### 0.21.1 — 2026-12-10 — Just cut it: switches, track count
 - *Just cut it* shows how many sound tracks a video has — also when it's only one (and other tracks like subtitles)
 - *Sound only* lists the track even when there's only one (codec, channels, file type)

@@ -1088,12 +1088,22 @@
       const onAbort = () => ctl.abort();
       if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
       let results;
+      // Watchdog: when no frame got done for 5 s, the console says what each part waits for.
+      const live = [];
+      let lastSum = -1, still = 0;
+      const dog = setInterval(() => {
+        const sum = done.reduce((a, b) => a + b, 0);
+        if (sum !== lastSum) { lastSum = sum; still = 0; return; }
+        still += 5;
+        console.warn(`[Videcutto] export: no progress for ${still} s (${n} part${n > 1 ? 's' : ''}, tab ${document.visibilityState})\n` + live.filter(Boolean).map((me) => describePart(me, out.fps)).join('\n'));
+      }, 5000);
       try {
         results = await Promise.allSettled(bounds.slice(0, -1).map((k0, i) => encodePart({
-          ...opts, k0, k1: bounds[i + 1], part: i + 1, signal: ctl.signal,
+          ...opts, k0, k1: bounds[i + 1], part: i + 1, signal: ctl.signal, live,
           onFrames: (f) => { done[i] = f; onProgress(Math.min(0.999, done.reduce((a, b) => a + b, 0) / nFrames)); },
         }).catch((e) => { ctl.abort(); throw e; })));
       } finally {
+        clearInterval(dog);
         if (signal) signal.removeEventListener('abort', onAbort);
       }
       if (signal && signal.aborted) throw aborted();
@@ -1106,9 +1116,16 @@
     }
   }
 
+  // One line per part for the watchdog: where it is, what it waits for, its decoders and encoder.
+  function describePart(me, fps) {
+    const enc = me.encoder ? ` · encoder ${me.encoder.state}, queue ${me.encoder.encodeQueueSize}` : '';
+    const rs = [...me.readers].map(([c, r]) => `\n    clip at ${c.start.toFixed(2)} s (${(c.source && c.source.name) || c.kind}): sample ${r.i}/${r.s.count}, ready ${r.pending.length}, decoder ${r.decoder.state} queue ${r.decoder.decodeQueueSize}${r.ended ? ', ended' : ''}${r.err ? ', error ' + r.err : ''}`).join('');
+    return `  part ${me.part}: frame ${me.k - me.k0}/${me.k1 - me.k0} (${(me.k / fps).toFixed(2)} s) · ${me.phase}${enc} · ${me.readers.size} decoder(s)${rs}`;
+  }
+
   /** Encode frames k0 … k1-1 with an encoder of their own; returns { chunks, description }. */
   // sink(ctx, k, t): called with every drawn frame instead of encoding it (GIF).
-  async function encodePart({ tracks, settings, out, vcfg, stats = {}, signal, k0, k1, part = 1, onFrames, sink }) {
+  async function encodePart({ tracks, settings, out, vcfg, stats = {}, signal, k0, k1, part = 1, onFrames, sink, live = [] }) {
     const canvas = makeCanvas(out.width, out.height);
     const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: !!sink });
     let encError = null;
@@ -1136,12 +1153,14 @@
     let lastKeyAt = -Infinity; // the first frame of every part is a keyframe
     const readers = new Map(); // clip -> VideoReader
     const bgMode = settings.fit === 'blur' ? 'blur' : 'bars';
+    const me = live[part - 1] = { part, k0, k1, k: k0, phase: 'start', encoder, readers };
 
     try {
       for (let k = k0; k < k1; k++) {
         if (signal && signal.aborted) throw aborted();
         if (encError) throw encError;
         const t = k * frameDur;
+        me.k = k; me.phase = 'waiting for decoded frames';
         let tm = performance.now();
         const lap = (key) => { const n = performance.now(); stats[key] = (stats[key] || 0) + n - tm; tm = n; };
         const layers = [];
@@ -1176,6 +1195,7 @@
           }
         }
         lap('decode');
+        me.phase = 'drawing';
         composite(ctx, out.width, out.height, layers, bgMode, settings.bg);
         lap('draw');
         // Free decoders of clips that are over.
@@ -1200,6 +1220,7 @@
         const key = t - lastKeyAt >= keyEvery - 1e-6;
         if (key) lastKeyAt = t;
         const tw = performance.now();
+        me.phase = 'waiting for the encoder';
         await waitFor(() => encoder.encodeQueueSize < ENC_QUEUE || encError, note, signal);
         const waited = performance.now() - tw;
         if (waited > (stats.longest || 0)) { stats.longest = waited; stats.longestAt = t; }
@@ -1214,6 +1235,7 @@
       }
       if (encoder) {
         const tf = performance.now();
+        me.phase = 'finishing (encoder flush)';
         await encoder.flush();
         stats.flush = (stats.flush || 0) + performance.now() - tf;
       }
