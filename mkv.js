@@ -372,19 +372,129 @@
     return r;
   }
 
-  /**
-   * @param {Blob} blob
-   * @param {(f: number) => void} [onProgress] share of the file read (0…1)
-   * @returns {Promise<{ container: 'mkv', webm, reader, video, audio, duration, blob, meta, infoExtra, tags }>}
-   */
-  async function demux(blob, onProgress = () => {}) {
-    const R = new global.MP4.BlobReader(blob, 16 * 1024 * 1024);
+  // Reading helpers over one file: element heads, block heads and the cluster scan.
+  // win: read window — small for headers and Cues, big for scanning clusters.
+  function opener(blob, win = 16 * 1024 * 1024) {
+    const R = new global.MP4.BlobReader(blob, win);
     const size = blob.size;
     const head = async (pos) => {
       const u8 = await R.read(pos, Math.min(16, size - pos));
       const a = vint(u8, 0, true), b = vint(u8, a.len, false);
       return { id: a.v, size: b.v, data: pos + a.len + b.len };
     };
+    // Block / SimpleBlock header: track number, 16-bit time offset, flags.
+    const blockHead = async (pos, len) => {
+      const u8 = await R.read(pos, Math.min(len, 12));
+      const tn = vint(u8, 0, false);
+      const hl = tn.len + 3;
+      return { track: tn.v, rel: (u8[tn.len] << 24 >> 16) | u8[tn.len + 1], flags: u8[tn.len + 2], off: pos + hl, len: len - hl };
+    };
+    /**
+     * Indexes the blocks of all clusters between `from` and `to` (top-level
+     * positions) into blocks: Map(track number → { off, size, ts, flags, key }).
+     * Other top-level elements go to onOther(head, pos). Returns where it stopped.
+     */
+    const scanClusters = async (from, to, blocks, onProgress = () => {}, onOther = null) => {
+      const add = (track, off, len, ts, flags, key) => {
+        const b = blocks.get(track);
+        if (!b) return;
+        b.off.push(off); b.size.push(len); b.ts.push(ts); b.flags.push(flags); b.key.push(key ? 1 : 0);
+      };
+      let q = from, lastReport = from;
+      while (q + 2 < to) {
+        const h = await head(q);
+        const end = h.size < 0 ? to : h.data + h.size;
+        if (h.id === ID.Cluster) {
+          // Children: Timestamp, SimpleBlock, BlockGroup … An unknown-size cluster
+          // (live recordings) ends where the next top-level element begins.
+          let c = h.data, clusterTs = 0;
+          while (c + 2 < end) {
+            const e = await head(c);
+            if (h.size < 0 && LEVEL1.has(e.id)) break;
+            if (e.size < 0) throw new Error('Broken Matroska cluster');
+            if (e.id === ID.Timestamp) clusterTs = uintOf(await R.read(e.data, e.size), { data: 0, size: e.size });
+            else if (e.id === ID.SimpleBlock) {
+              const b = await blockHead(e.data, e.size);
+              add(b.track, b.off, b.len, clusterTs + b.rel, b.flags & 0x0F, b.flags & 0x80);
+            } else if (e.id === ID.BlockGroup) {
+              let blk = null, ref = false;
+              for (let g = e.data; g + 2 < e.data + e.size;) {
+                const x = await head(g);
+                if (x.size < 0) break;
+                if (x.id === ID.Block) blk = await blockHead(x.data, x.size);
+                else if (x.id === ID.ReferenceBlock) ref = true;
+                g = x.data + x.size;
+              }
+              if (blk) add(blk.track, blk.off, blk.len, clusterTs + blk.rel, blk.flags & 0x0E, !ref);
+            }
+            c = e.data + e.size;
+          }
+          q = c;
+          if (q - lastReport > 64 * 1024 * 1024) { lastReport = q; onProgress((q - from) / Math.max(1, to - from)); await new Promise((r) => setTimeout(r, 0)); }
+          if (h.size < 0) continue;
+        } else if (onOther && h.size >= 0) await onOther(h, q);
+        if (h.size < 0) break; // another unknown-size element: nothing after it can be found
+        q = end;
+      }
+      return q;
+    };
+    return { R, size, head, blockHead, scanClusters };
+  }
+  const newBlocks = (tracks) => new Map(tracks.filter(Boolean).map((t) => [t.number, { off: [], size: [], ts: [], flags: [], key: [] }]));
+
+  // A demuxed track from its parsed TrackEntry and its indexed blocks.
+  function buildTrack(t, b, tsScale, isVideo) {
+    if (!t || !b || !b.off.length) return null;
+    const n = b.off.length;
+    const pts = Float64Array.from(b.ts, (x) => (x * tsScale) / 1e9);
+    // Durations: up to the next block in presentation order.
+    const order = Array.from({ length: n }, (_, i) => i).sort((x, y) => pts[x] - pts[y]);
+    const dur = new Float64Array(n);
+    let gaps = 0, gapN = 0;
+    for (let k = 0; k + 1 < n; k++) { const d = pts[order[k + 1]] - pts[order[k]]; dur[order[k]] = d; if (d > 0) { gaps += d; gapN++; } }
+    dur[order[n - 1]] = t.defaultDuration || (gapN ? gaps / gapN : 0.04);
+    const start = pts[order[0]], endT = pts[order[n - 1]] + dur[order[n - 1]];
+    return trackInfo(t, isVideo, {
+      samples: { count: n, offsets: Float64Array.from(b.off), sizes: Uint32Array.from(b.size), pts, dur, sync: Uint8Array.from(isVideo ? b.key : b.key.map(() => 1)), flags: Uint8Array.from(b.flags) },
+      start, duration: endT,
+    });
+  }
+  // Codec, size, raw entry … of a track (samples given by the caller).
+  function trackInfo(t, isVideo, extra) {
+    const track = {
+      id: t.number, type: isVideo ? 'video' : 'audio', codec: t.codec, codecString: t.codecString, codecId: t.codecId, description: t.description,
+      raw: (() => { const len = t.raw.reduce((s, x) => s + x.length, 0); const r = new Uint8Array(len); let o = 0; for (const x of t.raw) { r.set(x, o); o += x.length; } return r; })(),
+      ...extra,
+    };
+    if (isVideo) {
+      track.rotation = 0;
+      track.codedWidth = t.width || 0; track.codedHeight = t.height || 0;
+      // Display size (DisplayUnit 0 = pixels) carries the pixel aspect ratio.
+      const dw = !t.dispUnit && t.dispW, dh = !t.dispUnit && t.dispH;
+      track.width = dw && dh && t.height ? Math.round(t.height * dw / dh) : t.width || 0;
+      track.height = t.height || 0;
+      const n = track.samples.count;
+      track.frameRate = t.defaultDuration ? 1 / t.defaultDuration : n > 1 && !track.keyframesOnly ? n / Math.max(0.001, track.duration - track.start) : 30;
+    } else {
+      track.sampleRate = t.sampleRate || 48000;
+      track.channels = t.channels || 2;
+    }
+    return track;
+  }
+
+  /**
+   * @param {Blob} blob
+   * @param {(f: number) => void} [onProgress] share of the file read (0…1)
+   * @param {{ full?: boolean }} [opts] full: always index every block (no Cues shortcut)
+   * @returns {Promise<{ container: 'mkv', webm, reader, video, audio, duration, blob, meta, infoExtra, tags, chapters, sparse? }>}
+   *
+   * Fast path: a finished file has Cues (keyframe times + cluster positions).
+   * Then only the headers and the Cues are read, and the video track holds just
+   * the keyframes (`sparse`); remuxRange indexes the needed clusters itself.
+   */
+  async function demux(blob, onProgress = () => {}, opts = {}) {
+    const F = opener(blob, 256 * 1024);
+    const { R, size, head } = F;
     if (size < 16) throw new Error('Not a Matroska/WebM file');
     const h0 = await head(0);
     if (h0.id !== ID.EBML) throw new Error('Not a Matroska/WebM file');
@@ -399,114 +509,124 @@
       if (p >= size) throw new Error('No Matroska segment found');
       seg = await head(p);
     }
+    const segStart = seg.data;
     const segEnd = seg.size < 0 ? size : Math.min(size, seg.data + seg.size);
 
-    let tsScale = 1e6, infoExtra = null, tags = null, chapters = null, tracks = [];
-    const blocks = new Map(); // track number → { off: [], size: [], ts: [], flags: [], key: [] }
-    const add = (track, off, len, ts, flags, key) => {
-      const b = blocks.get(track);
-      if (!b) return;
-      b.off.push(off); b.size.push(len); b.ts.push(ts); b.flags.push(flags); b.key.push(key ? 1 : 0);
+    let tsScale = 1e6, infoDuration = 0, infoExtra = null, tags = null, chapters = null, tracks = [];
+    const seeks = new Map(); // element id → absolute position (from SeekHeads)
+    const readSeekHead = async (pos) => {
+      const h = await head(pos);
+      if (h.id !== ID.SeekHead || h.size < 0 || h.size > 1024 * 1024) return;
+      const u8 = await R.readDirect(h.data, h.size);
+      for (const e of children(u8)) {
+        if (e.id !== ID.Seek) continue;
+        let id = 0, at = -1;
+        for (const x of children(u8, e.data, e.end)) {
+          if (x.id === ID.SeekID) id = uintOf(u8, x);
+          else if (x.id === ID.SeekPosition) at = uintOf(u8, x);
+        }
+        if (id && at >= 0 && !seeks.has(id)) seeks.set(id, segStart + at);
+      }
     };
-    // Block / SimpleBlock header: track number, 16-bit time offset, flags.
-    const blockHead = async (pos, len) => {
-      const u8 = await R.read(pos, Math.min(len, 12));
-      const tn = vint(u8, 0, false);
-      const hl = tn.len + 3;
-      return { track: tn.v, rel: (u8[tn.len] << 24 >> 16) | u8[tn.len + 1], flags: u8[tn.len + 2], off: pos + hl, len: len - hl };
-    };
-
-    let q = seg.data, lastReport = 0;
-    while (q + 2 < segEnd) {
-      const h = await head(q);
-      const end = h.size < 0 ? segEnd : h.data + h.size;
+    // Header elements: Info, Tracks, Chapters, Tags (+ SeekHeads).
+    const readHeader = async (h, pos) => {
       if (h.id === ID.Info) {
         const u8 = await R.readDirect(h.data, h.size);
         const keep = [];
         for (const e of children(u8)) {
           if (e.id === ID.TimestampScale) tsScale = uintOf(u8, e) || 1e6;
+          else if (e.id === ID.Duration) infoDuration = floatOf(u8, e);
           else if (e.id === ID.DateUTC || e.id === ID.Title) keep.push(u8.slice(e.start, e.end));
         }
         if (keep.length) { infoExtra = new Uint8Array(keep.reduce((s, x) => s + x.length, 0)); let o = 0; for (const x of keep) { infoExtra.set(x, o); o += x.length; } }
-      } else if (h.id === ID.Tracks) {
+      } else if (h.id === ID.Tracks && !tracks.length) {
         const u8 = await R.readDirect(h.data, h.size);
         for (const e of children(u8)) if (e.id === ID.TrackEntry) tracks.push(parseTrack(u8, e));
-        const v = tracks.find((t) => t.type === 1), a = tracks.find((t) => t.type === 2);
-        for (const t of [v, a]) if (t) blocks.set(t.number, { off: [], size: [], ts: [], flags: [], key: [] });
-      } else if (h.id === ID.Chapters && h.size >= 0 && h.size < 4 * 1024 * 1024) {
+      } else if (h.id === ID.Chapters && !chapters && h.size >= 0 && h.size < 4 * 1024 * 1024) {
         chapters = await R.readDirect(h.data, h.size);
-      } else if (h.id === ID.Tags && h.size >= 0 && h.size < 4 * 1024 * 1024) {
+      } else if (h.id === ID.Tags && !tags && h.size >= 0 && h.size < 4 * 1024 * 1024) {
         tags = filterTags(await R.readDirect(h.data, h.size));
-      } else if (h.id === ID.Cluster) {
-        // Children: Timestamp, SimpleBlock, BlockGroup … An unknown-size cluster
-        // (live recordings) ends where the next top-level element begins.
-        let c = h.data, clusterTs = 0;
-        while (c + 2 < end) {
-          const e = await head(c);
-          if (h.size < 0 && LEVEL1.has(e.id)) break;
-          if (e.size < 0) throw new Error('Broken Matroska cluster');
-          if (e.id === ID.Timestamp) clusterTs = uintOf(await R.read(e.data, e.size), { data: 0, size: e.size });
-          else if (e.id === ID.SimpleBlock) {
-            const b = await blockHead(e.data, e.size);
-            add(b.track, b.off, b.len, clusterTs + b.rel, b.flags & 0x0F, b.flags & 0x80);
-          } else if (e.id === ID.BlockGroup) {
-            let blk = null, ref = false;
-            for (let g = e.data; g + 2 < e.data + e.size;) {
-              const x = await head(g);
-              if (x.size < 0) break;
-              if (x.id === ID.Block) blk = await blockHead(x.data, x.size);
-              else if (x.id === ID.ReferenceBlock) ref = true;
-              g = x.data + x.size;
-            }
-            if (blk) add(blk.track, blk.off, blk.len, clusterTs + blk.rel, blk.flags & 0x0E, !ref);
-          }
-          c = e.data + e.size;
+      } else if (h.id === ID.SeekHead) await readSeekHead(pos);
+    };
+
+    // Everything before the first cluster.
+    let q = seg.data;
+    while (q + 2 < segEnd) {
+      const h = await head(q);
+      if (h.id === ID.Cluster) break;
+      if (h.size < 0) throw new Error('Broken Matroska file');
+      await readHeader(h, q);
+      q = h.data + h.size;
+    }
+    const firstCluster = q;
+    const vT = tracks.find((t) => t.type === 1), aT = tracks.find((t) => t.type === 2);
+    if (!vT) throw new Error('No video track found');
+    const result = (video, audio, duration, sparse) => {
+      onProgress(1);
+      return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, duration, blob, meta: {}, infoExtra, tags, chapters, tsScale, sparse };
+    };
+
+    // Fast path: Cues.
+    if (!opts.full && seeks.has(ID.Cues)) {
+      try {
+        // A second SeekHead (mkvmerge puts one at the end) can list more.
+        if (seeks.has(ID.SeekHead)) await readSeekHead(seeks.get(ID.SeekHead));
+        for (const id of [ID.Chapters, ID.Tags]) {
+          if (!seeks.has(id)) continue;
+          const at = seeks.get(id), h = await head(at);
+          if (h.id === id) await readHeader(h, at);
         }
-        q = c;
-        if (q - lastReport > 64 * 1024 * 1024) { lastReport = q; onProgress(q / size); await new Promise((r) => setTimeout(r, 0)); }
-        if (h.size < 0) continue;
-      }
-      if (h.size < 0) break; // another unknown-size element: nothing after it can be found
-      q = end;
+        const ch = await head(seeks.get(ID.Cues));
+        if (ch.id !== ID.Cues || ch.size < 0) throw new Error('no cues');
+        const u8 = await R.readDirect(ch.data, ch.size);
+        const cues = [];
+        for (const cp of children(u8)) {
+          if (cp.id !== ID.CuePoint) continue;
+          let time = -1;
+          for (const x of children(u8, cp.data, cp.end)) {
+            if (x.id === ID.CueTime) time = uintOf(u8, x);
+            else if (x.id === ID.CueTrackPositions && time >= 0) {
+              let track = 0, pos = -1;
+              for (const y of children(u8, x.data, x.end)) {
+                if (y.id === ID.CueTrack) track = uintOf(u8, y);
+                else if (y.id === ID.CueClusterPosition) pos = uintOf(u8, y);
+              }
+              if (track === vT.number && pos >= 0) cues.push({ t: (time * tsScale) / 1e9, pos: segStart + pos });
+            }
+          }
+        }
+        cues.sort((x, y) => x.t - y.t);
+        const keys = cues.filter((c, i) => i === 0 || c.t > cues[i - 1].t + 1e-9);
+        if (keys.length >= 2 && keys.every((c, i) => i === 0 || c.pos >= keys[i - 1].pos)) {
+          // Length: from Info, else from the last clusters.
+          let duration = (infoDuration * tsScale) / 1e9;
+          if (!(duration > keys[keys.length - 1].t)) {
+            const blocks = newBlocks([vT, aT]);
+            await F.scanClusters(keys[keys.length - 1].pos, segEnd, blocks);
+            const lv = buildTrack(vT, blocks.get(vT.number), tsScale, true), la = aT ? buildTrack(aT, blocks.get(aT.number), tsScale, false) : null;
+            duration = Math.max(lv ? lv.duration : 0, la ? la.duration : 0, keys[keys.length - 1].t);
+          }
+          const n = keys.length;
+          const pts = Float64Array.from(keys, (c) => c.t);
+          const dur = Float64Array.from(keys, (c, i) => (i + 1 < n ? keys[i + 1].t : duration) - c.t);
+          const video = trackInfo(vT, true, {
+            samples: { count: n, offsets: Float64Array.from(keys, (c) => c.pos), sizes: new Uint32Array(n), pts, dur, sync: new Uint8Array(n).fill(1), flags: new Uint8Array(n) },
+            start: Math.max(0, pts[0]), duration, keyframesOnly: true,
+          });
+          const audio = aT ? trackInfo(aT, false, { samples: { count: 0, offsets: new Float64Array(0), sizes: new Uint32Array(0), pts: new Float64Array(0), dur: new Float64Array(0), sync: new Uint8Array(0), flags: new Uint8Array(0) }, start: 0, duration }) : null;
+          return result(video, audio, duration, { vT, aT, firstCluster, segEnd });
+        }
+      } catch (e) { /* no usable Cues: read everything */ }
     }
 
-    const build = (t, isVideo) => {
-      const b = t && blocks.get(t.number);
-      if (!b || !b.off.length) return null;
-      const n = b.off.length;
-      const pts = Float64Array.from(b.ts, (x) => (x * tsScale) / 1e9);
-      // Durations: up to the next block in presentation order.
-      const order = Array.from({ length: n }, (_, i) => i).sort((x, y) => pts[x] - pts[y]);
-      const dur = new Float64Array(n);
-      let gaps = 0, gapN = 0;
-      for (let k = 0; k + 1 < n; k++) { const d = pts[order[k + 1]] - pts[order[k]]; dur[order[k]] = d; if (d > 0) { gaps += d; gapN++; } }
-      dur[order[n - 1]] = t.defaultDuration || (gapN ? gaps / gapN : 0.04);
-      const start = pts[order[0]], endT = pts[order[n - 1]] + dur[order[n - 1]];
-      const track = {
-        id: t.number, type: isVideo ? 'video' : 'audio', codec: t.codec, codecString: t.codecString, codecId: t.codecId, description: t.description,
-        raw: (() => { const len = t.raw.reduce((s, x) => s + x.length, 0); const r = new Uint8Array(len); let o = 0; for (const x of t.raw) { r.set(x, o); o += x.length; } return r; })(),
-        samples: { count: n, offsets: Float64Array.from(b.off), sizes: Uint32Array.from(b.size), pts, dur, sync: Uint8Array.from(isVideo ? b.key : b.key.map(() => 1)), flags: Uint8Array.from(b.flags) },
-        start, duration: endT,
-      };
-      if (isVideo) {
-        track.rotation = 0;
-        track.codedWidth = t.width || 0; track.codedHeight = t.height || 0;
-        // Display size (DisplayUnit 0 = pixels) carries the pixel aspect ratio.
-        const dw = !t.dispUnit && t.dispW, dh = !t.dispUnit && t.dispH;
-        track.width = dw && dh && t.height ? Math.round(t.height * dw / dh) : t.width || 0;
-        track.height = t.height || 0;
-        track.frameRate = t.defaultDuration ? 1 / t.defaultDuration : n / Math.max(0.001, endT - start);
-      } else {
-        track.sampleRate = t.sampleRate || 48000;
-        track.channels = t.channels || 2;
-      }
-      return track;
-    };
-    const video = build(tracks.find((t) => t.type === 1), true);
-    const audio = build(tracks.find((t) => t.type === 2), false);
+    // Full scan: every block of the file.
+    const blocks = newBlocks([vT, aT]);
+    // Tags / Chapters may come after the clusters.
+    await opener(blob).scanClusters(firstCluster, segEnd, blocks, onProgress, readHeader);
+    const video = buildTrack(vT, blocks.get(vT.number), tsScale, true);
+    const audio = aT ? buildTrack(aT, blocks.get(aT.number), tsScale, false) : null;
     if (!video) throw new Error('No video track found');
-    onProgress(1);
-    return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, duration: Math.max(video.duration, audio ? audio.duration : 0), blob, meta: {}, infoExtra, tags, chapters };
+    return result(video, audio, Math.max(video.duration, audio ? audio.duration : 0), null);
   }
 
   /**
@@ -516,6 +636,23 @@
    * last frame before tOut. Tracks, codec data, date, title and tags are kept.
    */
   async function remuxRange(d, tIn, tOut, write, onProgress = () => {}) {
+    if (d.sparse) {
+      // Only keyframes known (Cues): index the clusters of the range first —
+      // from one keyframe before the start (sound) to a second past the end (reordered frames).
+      const S = d.sparse, ks = d.video.samples;
+      let i0 = global.MP4.keyframeBefore(d.video, tIn);
+      i0 = Math.max(0, i0 - 1);
+      let i1 = i0 + 1;
+      while (i1 < ks.count && ks.pts[i1] < tOut + 1) i1++;
+      const to = i1 < ks.count ? ks.offsets[i1] : S.segEnd;
+      const F = opener(d.blob);
+      const blocks = newBlocks([S.vT, S.aT]);
+      await F.scanClusters(ks.offsets[i0], to, blocks, (f) => onProgress(f * 0.2));
+      const video = buildTrack(S.vT, blocks.get(S.vT.number), d.tsScale, true);
+      if (!video) throw new Error('No video frames in this part');
+      const audio = S.aT ? buildTrack(S.aT, blocks.get(S.aT.number), d.tsScale, false) : null;
+      return remuxRange({ ...d, video, audio, sparse: null }, tIn, tOut, write, (f) => onProgress(0.2 + f * 0.8));
+    }
     const v = d.video, a = d.audio, vs = v.samples;
     const k0 = global.MP4.keyframeBefore(v, tIn);
     let last = k0;

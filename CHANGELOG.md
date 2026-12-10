@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.20.1 — 2026-12-10 — MKV opens at once
+- *Just cut it* opens MKV/WebM files with an index (Cues — nearly every finished file) at once, whatever their size: only the header and the index are read; cutting reads just the part it copies
+- Files without an index are read in one pass (before: twice)
+
 ### 0.20.0 — 2026-12-10 — Just cut it with AVI and FLV
 - *Just cut it* also cuts AVI and FLV — without re-encoding; the result stays AVI / FLV
 - AVI: reads the OpenDML or old index (or scans the file), writes AVI 2.0 with an old-style index — cuts over 1 GB work; uncompressed sound is cut to the sample
