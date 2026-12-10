@@ -193,9 +193,10 @@ The clip panel has four tabs — **Clip**, **Crop**, **Position**, **Rotate**. O
 
 ### Just cut it (start screen) — Beta
 - **Trim a video without re-encoding** — the picture and sound are copied as they are, so it takes seconds even for very big files (tens of GB) and the quality stays exactly the same. No project is created
-- Choose a video (MP4, MOV, M4V); drag the start and end handles, use *Start here* / *End here* at the playhead, or the arrow keys (start: previous/next keyframe; end: 1 s, with Shift 10 s). Play the selection with ▶
+- Choose a video (MP4, MOV, M4V, **MKV, WebM**); drag the start and end handles, use *Start here* / *End here* at the playhead, or the arrow keys (start: previous/next keyframe; end: 1 s, with Shift 10 s). Play the selection with ▶
 - The **start can only lie on a keyframe** (phones write one every 1–2 s): the start handle snaps to them and a note shows where the cut really begins. The **end is exact**
 - **Several parts** (optional): ＋ adds a part at the playhead, tap a part to edit it, the trash can removes it; each part becomes its own file `name_cutit_part01.mp4` …, by default all in **one ZIP** (`name_cutit.zip`)
+- MKV and WebM stay MKV / WebM (`name_cutit.mkv`): all codecs are copied as they are (H.264, HEVC, VP9, AV1, AAC, Opus, AC-3, FLAC …), plus date, title and tags; **chapters** are moved onto the cut (those outside it are dropped). The preview needs a browser that can play the file; cutting works anyway
 - One part is saved as `name_cutit.mp4` — on desktop Chrome/Edge straight into a file you choose (no copy in memory), elsewhere as a download (written to the browser's private storage first, removed again afterwards). All metadata of the original (date, place, camera) is kept
 - Progress and **Cancel**; the screen stays awake. Reading a big video can be cancelled too; the preview only loads what it needs
 - Tap **or drag** on the bar to move the playhead (red line)
@@ -265,7 +266,7 @@ The preview uses the browser's native `<video>` decoding; the export uses WebCod
 - `style.css` — all styling
 - `app.js` — UI logic
 - `mp4.js` — MP4/MOV demuxer and muxer, incl. reading/writing metadata (date, place, camera); MOV with uncompressed sound
-- `mkv.js` — Matroska / WebM writer (EBML, clusters per keyframe, cues)
+- `mkv.js` — Matroska / WebM writer (EBML, clusters per keyframe, cues) and reader for *Just cut it* (block index, lossless copy of a range)
 - `ogg.js` — Ogg Opus writer (OGG export)
 - `gif.js` — animated GIF writer (median-cut palettes, dithering, LZW)
 - `vendor/lame.min.js` — lamejs MP3 encoder (LGPL), loaded on demand
@@ -283,7 +284,7 @@ The preview uses the browser's native `<video>` decoding; the export uses WebCod
 
 ## Browser support
 
-Requires WebCodecs: current **Chrome / Edge** (best support, incl. HEVC on most devices), **Safari 17+** and **Firefox 130+**. Firefox can't decode HEVC videos. Fragmented MP4 files (some screen recorders) and WebM/MKV input aren't supported yet.
+Requires WebCodecs: current **Chrome / Edge** (best support, incl. HEVC on most devices), **Safari 17+** and **Firefox 130+**. Firefox can't decode HEVC videos. Fragmented MP4 files (some screen recorders) and WebM/MKV input aren't supported yet in the editor (*Just cut it* reads MKV and WebM).
 
 ## Privacy
 

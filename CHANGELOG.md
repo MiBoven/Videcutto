@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.19.0 — 2026-12-10 — Just cut it with MKV
+- *Just cut it* also cuts MKV and WebM files — without re-encoding, any codec; the result stays MKV / WebM
+- Track settings, date, title and tags are kept; length statistics of the original are dropped
+- Chapters are cut along: their times follow the cut, chapters outside it are dropped
+
 ### 0.18.1 — 2026-12-10 — Link preview
 - The link preview image fills its frame — no more white corners
 - *Just cut it* shows a tooltip

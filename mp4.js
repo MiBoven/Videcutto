@@ -1115,5 +1115,5 @@
     return { base, duration: end - base };
   }
 
-  global.MP4 = { demux, Muxer, BlobReader, keyframeBefore, presentationOrder, readSample, remuxRange, readMeta, parseDate, parseIso6709, formatDate, iso6709 };
+  global.MP4 = { demux, Muxer, BlobReader, keyframeBefore, presentationOrder, readSample, remuxRange, hevcCodecString, readMeta, parseDate, parseIso6709, formatDate, iso6709 };
 })(typeof window !== 'undefined' ? window : globalThis);

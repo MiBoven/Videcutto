@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.18.1';
+  const VERSION = '0.19.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -442,7 +442,7 @@
   async function pickFiles(multiple, audioOnly) {
     if (useHandlePicker()) {
       try {
-        const hs = await window.showOpenFilePicker({ multiple, types: audioOnly === 'font' ? FONT_PICKER_TYPES : audioOnly ? AUDIO_PICKER_TYPES : PICKER_TYPES });
+        const hs = await window.showOpenFilePicker({ multiple, types: audioOnly === 'font' ? FONT_PICKER_TYPES : audioOnly === 'cut' ? CUT_PICKER_TYPES : audioOnly ? AUDIO_PICKER_TYPES : PICKER_TYPES });
         return Promise.all(hs.map(async (h) => ({ file: await h.getFile(), handle: h })));
       } catch (e) {
         if (e && e.name === 'AbortError') return [];
@@ -452,7 +452,7 @@
     return new Promise((resolve) => {
       const inp = document.createElement('input');
       inp.type = 'file';
-      inp.accept = audioOnly === 'font' ? (isCoarse ? '*/*' : '.ttf,.otf,.woff,.woff2') : audioOnly ? (isCoarse && fileInput.accept === '*/*' ? '*/*' : 'audio/*,' + AUDIO_EXTS.join(',')) : fileInput.accept;
+      inp.accept = audioOnly === 'cut' ? (isCoarse ? 'video/*' : 'video/*,.mkv,.webm') : audioOnly === 'font' ? (isCoarse ? '*/*' : '.ttf,.otf,.woff,.woff2') : audioOnly ? (isCoarse && fileInput.accept === '*/*' ? '*/*' : 'audio/*,' + AUDIO_EXTS.join(',')) : fileInput.accept;
       inp.multiple = multiple;
       inp.addEventListener('change', () => resolve([...inp.files].map((file) => ({ file }))));
       inp.addEventListener('cancel', () => resolve([]));
@@ -929,20 +929,36 @@
     return Math.max(cut.src.start, v.samples.pts[k]);
   };
   const ciBase = () => cleanFileName(baseName(cut.file.name)) || 'video';
-  const ciName = (k) => (cut.parts.length > 1 || $('ciMulti').checked ? `${ciBase()}_cutit_part${String(k + 1).padStart(2, '0')}` : `${ciBase()}_cutit`) + '.mp4';
+  // Output format follows the source: MP4 for MP4/MOV, MKV or WebM for Matroska.
+  const ciFmt = () => (cut.demux && cut.demux.container === 'mkv'
+    ? (cut.demux.webm ? { ext: 'webm', mime: 'video/webm', name: 'WebM video', remux: MKV.remuxRange } : { ext: 'mkv', mime: 'video/x-matroska', name: 'MKV video', remux: MKV.remuxRange })
+    : { ext: 'mp4', mime: 'video/mp4', name: 'MP4 video', remux: MP4.remuxRange });
+  const ciName = (k) => (cut.parts.length > 1 || $('ciMulti').checked ? `${ciBase()}_cutit_part${String(k + 1).padStart(2, '0')}` : `${ciBase()}_cutit`) + '.' + ciFmt().ext;
+  const CUT_PICKER_TYPES = [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.mkv', '.webm'] } }];
+  // Matroska / WebM files start with the EBML magic number.
+  const isMatroska = async (file) => { const b = new Uint8Array(await file.slice(0, 4).arrayBuffer()); return b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3; };
+  async function probeMatroska(file) {
+    try {
+      return { demux: await MKV.demux(file, busyProgress), audioDecodable: false };
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || e.name === 'NotReadableError')) throw e;
+      throw new Error(`"${file.name}" couldn't be read: ${e.message}`);
+    }
+  }
   async function openCutIt(file) {
     if (!file) {
-      const sel = await pickFiles(false);
+      const sel = await pickFiles(false, 'cut');
       file = sel[0] && sel[0].file;
       if (!file) return;
     }
-    if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v)$/i.test(file.name)) { toast(`"${file.name}" isn't a video (MP4/MOV).`, 4000); return; }
+    if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|mkv|webm)$/i.test(file.name)) { toast(`"${file.name}" isn't a video (MP4, MOV, MKV, WebM).`, 4000); return; }
     let probed;
     // Reading can be cancelled (the result is then simply ignored).
     const ctl = new AbortController();
     showBusy('Reading video…', `${file.name} · ${fmtSize(file.size)}`, ctl);
     try {
-      probed = await Promise.race([probe(file), new Promise((res, rej) => ctl.signal.addEventListener('abort', () => rej(new DOMException('Cancelled', 'AbortError'))))]);
+      const mkv = await isMatroska(file);
+      probed = await Promise.race([mkv ? probeMatroska(file) : probe(file), new Promise((res, rej) => ctl.signal.addEventListener('abort', () => rej(new DOMException('Cancelled', 'AbortError'))))]);
     } catch (e) {
       hideBusy();
       if (!(e && e.name === 'AbortError')) toast(`"${file.name}" can't be cut here: ${e && e.message ? e.message : e}`, 6000);
@@ -965,6 +981,8 @@
     const ds = Render.displaySize(cut.src);
     video.parentElement.style.aspectRatio = `${ds.w} / ${ds.h}`;
     $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)} · ${ds.w}×${ds.h}`;
+    // Cutting copies the bytes and needs no decoder; only the preview depends on the browser.
+    video.onerror = () => { if (cut.src && video.getAttribute('src')) $('ciInfo').textContent += ' · This browser can\'t show a preview of this video — cutting still works.'; };
     openModal('cutModal');
     ciUpdate();
   }
@@ -1097,10 +1115,11 @@
     const parts = cut.parts.map((p) => ({ ...p }));
     const single = parts.length === 1;
     const zip = !single && $('ciZip').checked;
+    const fmt = ciFmt();
     // Desktop, one file: write straight into a file you choose (fine for huge files).
     let handle = null;
     if (single && window.showSaveFilePicker) {
-      try { handle = await window.showSaveFilePicker({ suggestedName: ciName(0), types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] }); } catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
+      try { handle = await window.showSaveFilePicker({ suggestedName: ciName(0), types: [{ description: fmt.name, accept: { [fmt.mime]: ['.' + fmt.ext] } }] }); } catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
     }
     cut.busy = true;
     cut.ctl = new AbortController();
@@ -1124,18 +1143,18 @@
         const opts = { exactEnd: true, meta: cut.demux.meta || null };
         if (handle) {
           const w = await handle.createWritable();
-          try { await MP4.remuxRange(cut.demux, p.in, p.out, (u8) => w.write(u8), prog, opts); await w.close(); } catch (e) { try { await w.abort(); } catch (er) { /* ignore */ } throw e; }
+          try { await fmt.remux(cut.demux, p.in, p.out, (u8) => w.write(u8), prog, opts); await w.close(); } catch (e) { try { await w.abort(); } catch (er) { /* ignore */ } throw e; }
           const f = await handle.getFile();
           outputs.push({ name: handle.name, size: f.size, saved: true });
         } else if (Project.canCopy()) {
-          const tmp = `cutit-${Date.now().toString(36)}-${k}.mp4`;
-          const f = await Project.writeCopy(tmp, (write) => MP4.remuxRange(cut.demux, p.in, p.out, write, prog, opts));
+          const tmp = `cutit-${Date.now().toString(36)}-${k}.${fmt.ext}`;
+          const f = await Project.writeCopy(tmp, (write) => fmt.remux(cut.demux, p.in, p.out, write, prog, opts));
           temps.push(tmp);
           outputs.push({ name, blob: f, size: f.size });
         } else {
           const chunks = [];
-          await MP4.remuxRange(cut.demux, p.in, p.out, async (u8) => { chunks.push(u8); }, prog, opts);
-          const b = new Blob(chunks, { type: 'video/mp4' });
+          await fmt.remux(cut.demux, p.in, p.out, async (u8) => { chunks.push(u8); }, prog, opts);
+          const b = new Blob(chunks, { type: fmt.mime });
           outputs.push({ name, blob: b, size: b.size });
         }
       }
