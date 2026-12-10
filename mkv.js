@@ -104,8 +104,10 @@
      */
     constructor(opts) {
       this.webm = !!opts.webm;
-      this.video = opts.video ? { ...opts.video, n: 1, blocks: [], description: null } : null;
-      this.audio = opts.audio ? { ...opts.audio, n: opts.video ? 2 : 1, blocks: [], description: null } : null;
+      this.video = opts.video ? { n: 1, ...opts.video, blocks: [], description: null } : null;
+      this.audio = opts.audio ? { n: opts.video ? 2 : 1, ...opts.audio, blocks: [], description: null } : null;
+      // Further copied tracks (Just cut it): more sound tracks, subtitles … each { raw, n }.
+      this.others = (opts.others || []).map((t) => ({ ...t, blocks: [] }));
       this.meta = opts.meta || null;
     }
     addVideo(data, pts, dur, key, description) {
@@ -119,8 +121,9 @@
 
     // Sample whose bytes are read from the source while writing (see remuxRange);
     // flags = the source block's lacing / invisible / discardable bits.
-    addLazy(kind, size, pts, dur, key, ref, flags = 0) {
-      this[kind].blocks.push({ data: { lazy: true, length: size, ref }, pts, dur, key, flags });
+    // kind: 'video', 'audio' or a track from this.others; bd: the source's BlockDuration (s) or -1.
+    addLazy(kind, size, pts, dur, key, ref, flags = 0, bd = -1) {
+      (typeof kind === 'string' ? this[kind] : kind).blocks.push({ data: { lazy: true, length: size, ref }, pts, dur, key, flags, bd });
     }
 
     _trackEntry(t, video) {
@@ -159,12 +162,14 @@
     // All bytes of the file as parts (Uint8Arrays and, from addLazy, lazy parts).
     build() {
       const ms = (s) => Math.round(s * 1000);
-      // Merge both tracks by time; video keeps its decode order.
-      const v = this.video ? this.video.blocks : [], a = this.audio ? this.audio.blocks : [];
-      const order = [];
-      for (let i = 0, j = 0; i < v.length || j < a.length;) {
-        if (j >= a.length || (i < v.length && v[i].pts <= a[j].pts)) order.push([this.video, v[i++]]);
-        else order.push([this.audio, a[j++]]);
+      // Merge all tracks by time; each keeps its own order (video: decode order).
+      const all = [this.video, this.audio, ...this.others].filter((t) => t && t.blocks.length);
+      const at = all.map(() => 0), order = [];
+      for (;;) {
+        let best = -1;
+        for (let k = 0; k < all.length; k++) if (at[k] < all[k].blocks.length && (best < 0 || all[k].blocks[at[k]].pts < all[best].blocks[at[best]].pts)) best = k;
+        if (best < 0) break;
+        order.push([all[best], all[best].blocks[at[best]++]]);
       }
       let duration = 0;
       for (const [, b] of order) duration = Math.max(duration, b.pts + (b.dur || 0));
@@ -184,13 +189,19 @@
         const h = new Uint8Array(4);
         h[0] = 0x80 | t.n; // track number as a 1-byte vint
         new DataView(h.buffer).setInt16(1, rel);
+        // A keyframe with a duration (subtitles) stays a BlockGroup with its BlockDuration.
+        if (b.bd >= 0 && b.key) {
+          h[3] = (b.flags || 0) & 0x0E;
+          return el(ID.BlockGroup, el(ID.Block, h, b.data), uEl(ID.BlockDuration, ms(b.bd)));
+        }
         h[3] = (b.key ? 0x80 : 0) | ((b.flags || 0) & 0x0F);
         return el(ID.SimpleBlock, h, b.data);
       })));
 
       // infoExtra / tags: raw elements copied from a source file (date, title, tags).
       const info = el(ID.Info, uEl(ID.TimestampScale, 1000000), fEl(ID.Duration, duration * 1000), sEl(ID.MuxingApp, 'Videcutto'), sEl(ID.WritingApp, 'Videcutto'), this.infoExtra);
-      const tracks = el(ID.Tracks, this.video && this._trackEntry(this.video, true), this.audio && this._trackEntry(this.audio, false));
+      const entries = [[this.video, true], [this.audio, false], ...this.others.map((t) => [t, false])].filter(([t]) => t).sort((x, y) => x[0].n - y[0].n);
+      const tracks = el(ID.Tracks, ...entries.map(([t, video]) => this._trackEntry(t, video)));
       const tags = this.tags || null, chapters = this.chapters || null;
 
       // Positions are relative to the start of the Segment's data. The SeekHead
@@ -395,10 +406,10 @@
      * Other top-level elements go to onOther(head, pos). Returns where it stopped.
      */
     const scanClusters = async (from, to, blocks, onProgress = () => {}, onOther = null) => {
-      const add = (track, off, len, ts, flags, key) => {
+      const add = (track, off, len, ts, flags, key, bd = -1) => {
         const b = blocks.get(track);
         if (!b) return;
-        b.off.push(off); b.size.push(len); b.ts.push(ts); b.flags.push(flags); b.key.push(key ? 1 : 0);
+        b.off.push(off); b.size.push(len); b.ts.push(ts); b.flags.push(flags); b.key.push(key ? 1 : 0); b.bd.push(bd);
       };
       let q = from, lastReport = from;
       while (q + 2 < to) {
@@ -417,15 +428,16 @@
               const b = await blockHead(e.data, e.size);
               add(b.track, b.off, b.len, clusterTs + b.rel, b.flags & 0x0F, b.flags & 0x80);
             } else if (e.id === ID.BlockGroup) {
-              let blk = null, ref = false;
+              let blk = null, ref = false, bd = -1;
               for (let g = e.data; g + 2 < e.data + e.size;) {
                 const x = await head(g);
                 if (x.size < 0) break;
                 if (x.id === ID.Block) blk = await blockHead(x.data, x.size);
                 else if (x.id === ID.ReferenceBlock) ref = true;
+                else if (x.id === ID.BlockDuration) bd = uintOf(await R.read(x.data, x.size), { data: 0, size: x.size });
                 g = x.data + x.size;
               }
-              if (blk) add(blk.track, blk.off, blk.len, clusterTs + blk.rel, blk.flags & 0x0E, !ref);
+              if (blk) add(blk.track, blk.off, blk.len, clusterTs + blk.rel, blk.flags & 0x0E, !ref, bd);
             }
             c = e.data + e.size;
           }
@@ -440,11 +452,22 @@
     };
     return { R, size, head, blockHead, scanClusters };
   }
-  const newBlocks = (tracks) => new Map(tracks.filter(Boolean).map((t) => [t.number, { off: [], size: [], ts: [], flags: [], key: [] }]));
+  const newBlocks = (tracks) => new Map(tracks.filter(Boolean).map((t) => [t.number, { off: [], size: [], ts: [], flags: [], key: [], bd: [] }]));
 
   // A demuxed track from its parsed TrackEntry and its indexed blocks.
   function buildTrack(t, b, tsScale, isVideo) {
     if (!t || !b || !b.off.length) return null;
+    // Subtitles: only shown for their BlockDuration, not up to the next one.
+    if (t.type === 17) {
+      const pts = Float64Array.from(b.ts, (x) => (x * tsScale) / 1e9);
+      const bd = Float64Array.from(b.bd, (x) => (x < 0 ? -1 : (x * tsScale) / 1e9));
+      const n = b.off.length;
+      return trackInfo(t, false, {
+        type: 'subtitle',
+        samples: { count: n, offsets: Float64Array.from(b.off), sizes: Uint32Array.from(b.size), pts, dur: Float64Array.from(bd, (x) => Math.max(0, x)), sync: new Uint8Array(n).fill(1), flags: Uint8Array.from(b.flags), bd },
+        start: pts[0], duration: 0,
+      });
+    }
     const n = b.off.length;
     const pts = Float64Array.from(b.ts, (x) => (x * tsScale) / 1e9);
     // Durations: up to the next block in presentation order.
@@ -455,7 +478,7 @@
     dur[order[n - 1]] = t.defaultDuration || (gapN ? gaps / gapN : 0.04);
     const start = pts[order[0]], endT = pts[order[n - 1]] + dur[order[n - 1]];
     return trackInfo(t, isVideo, {
-      samples: { count: n, offsets: Float64Array.from(b.off), sizes: Uint32Array.from(b.size), pts, dur, sync: Uint8Array.from(isVideo ? b.key : b.key.map(() => 1)), flags: Uint8Array.from(b.flags) },
+      samples: { count: n, offsets: Float64Array.from(b.off), sizes: Uint32Array.from(b.size), pts, dur, sync: Uint8Array.from(isVideo ? b.key : b.key.map(() => 1)), flags: Uint8Array.from(b.flags), bd: Float64Array.from(b.bd, (x) => (x < 0 ? -1 : (x * tsScale) / 1e9)) },
       start, duration: endT,
     });
   }
@@ -561,10 +584,13 @@
     const firstCluster = q;
     const vT = tracks.find((t) => t.type === 1), aT = tracks.find((t) => t.type === 2);
     if (!vT) throw new Error('No video track found');
-    const result = (video, audio, duration, sparse) => {
+    // All other tracks are copied too: more sound tracks (languages, commentary), subtitles, more video.
+    const oT = tracks.filter((t) => t !== vT && t !== aT && (t.type === 1 || t.type === 2 || t.type === 17));
+    const result = (video, audio, duration, sparse, others = []) => {
       onProgress(1);
-      return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, duration, blob, meta: {}, infoExtra, tags, chapters, tsScale, sparse };
+      return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, others, trackCount: 1 + (aT ? 1 : 0) + oT.length, duration, blob, meta: {}, infoExtra, tags, chapters, tsScale, sparse };
     };
+    const buildOthers = (blocks) => oT.map((t) => buildTrack(t, blocks.get(t.number), tsScale, t.type === 1)).filter(Boolean);
 
     // Fast path: Cues.
     if (!opts.full && seeks.has(ID.Cues)) {
@@ -614,19 +640,19 @@
             start: Math.max(0, pts[0]), duration, keyframesOnly: true,
           });
           const audio = aT ? trackInfo(aT, false, { samples: { count: 0, offsets: new Float64Array(0), sizes: new Uint32Array(0), pts: new Float64Array(0), dur: new Float64Array(0), sync: new Uint8Array(0), flags: new Uint8Array(0) }, start: 0, duration }) : null;
-          return result(video, audio, duration, { vT, aT, firstCluster, segEnd });
+          return result(video, audio, duration, { vT, aT, oT, firstCluster, segEnd });
         }
       } catch (e) { /* no usable Cues: read everything */ }
     }
 
     // Full scan: every block of the file.
-    const blocks = newBlocks([vT, aT]);
+    const blocks = newBlocks([vT, aT, ...oT]);
     // Tags / Chapters may come after the clusters.
     await opener(blob).scanClusters(firstCluster, segEnd, blocks, onProgress, readHeader);
     const video = buildTrack(vT, blocks.get(vT.number), tsScale, true);
     const audio = aT ? buildTrack(aT, blocks.get(aT.number), tsScale, false) : null;
     if (!video) throw new Error('No video track found');
-    return result(video, audio, Math.max(video.duration, audio ? audio.duration : 0), null);
+    return result(video, audio, Math.max(video.duration, audio ? audio.duration : 0), null, buildOthers(blocks));
   }
 
   /**
@@ -646,12 +672,13 @@
       while (i1 < ks.count && ks.pts[i1] < tOut + 1) i1++;
       const to = i1 < ks.count ? ks.offsets[i1] : S.segEnd;
       const F = opener(d.blob);
-      const blocks = newBlocks([S.vT, S.aT]);
+      const blocks = newBlocks([S.vT, S.aT, ...S.oT]);
       await F.scanClusters(ks.offsets[i0], to, blocks, (f) => onProgress(f * 0.2));
       const video = buildTrack(S.vT, blocks.get(S.vT.number), d.tsScale, true);
       if (!video) throw new Error('No video frames in this part');
       const audio = S.aT ? buildTrack(S.aT, blocks.get(S.aT.number), d.tsScale, false) : null;
-      return remuxRange({ ...d, video, audio, sparse: null }, tIn, tOut, write, (f) => onProgress(0.2 + f * 0.8));
+      const others = S.oT.map((t) => buildTrack(t, blocks.get(t.number), d.tsScale, t.type === 1)).filter(Boolean);
+      return remuxRange({ ...d, video, audio, others, sparse: null }, tIn, tOut, write, (f) => onProgress(0.2 + f * 0.8));
     }
     const v = d.video, a = d.audio, vs = v.samples;
     const k0 = global.MP4.keyframeBefore(v, tIn);
@@ -662,7 +689,10 @@
     for (let i = k0; i < k1; i++) { base = Math.min(base, vs.pts[i]); end = Math.max(end, vs.pts[i] + vs.dur[i]); }
     end = Math.min(end, Math.max(tOut, base + 0.04));
 
-    const mux = new Muxer({ webm: d.webm, video: { raw: v.raw }, audio: a ? { raw: a.raw } : null });
+    // Tracks keep their order from the source file, numbered 1, 2, 3 …
+    const others = (d.others || []).filter((t) => t.samples.count);
+    const num = new Map([v, a, ...others].filter(Boolean).sort((x, y) => x.id - y.id).map((t, i) => [t, i + 1]));
+    const mux = new Muxer({ webm: d.webm, video: { raw: v.raw, n: num.get(v) }, audio: a ? { raw: a.raw, n: num.get(a) } : null, others: others.map((t) => ({ raw: t.raw, n: num.get(t) })) });
     mux.infoExtra = d.infoExtra;
     mux.tags = d.tags;
     mux.chapters = d.chapters ? cutChapters(d.chapters, base, end, d.duration) : null;
@@ -675,6 +705,15 @@
       }
       if (!mux.audio.blocks.length) mux.audio = null;
     }
+    others.forEach((t, k) => {
+      const s = t.samples, mt = mux.others[k];
+      for (let i = 0; i < s.count; i++) {
+        if (s.pts[i] < base - 1e-6 || s.pts[i] >= end) continue;
+        const bd = s.bd && s.bd[i] >= 0 ? Math.min(s.bd[i], end - s.pts[i]) : -1;
+        mux.addLazy(mt, s.sizes[i], s.pts[i] - base, t.type === 'subtitle' ? Math.max(0, bd) : s.dur[i], t.type === 'video' ? !!s.sync[i] : true, { t, i }, s.flags[i], bd);
+      }
+    });
+    mux.others = mux.others.filter((t) => t.blocks.length);
     const { parts } = mux.build();
     await global.MP4.writeParts(parts, d.blob, write, onProgress);
     return { base, duration: end - base };

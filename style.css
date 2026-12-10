@@ -257,6 +257,10 @@ select, input[type=number] {
 .progress { margin-top: 4px; }
 .progress-bar { height: 8px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
 .progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width .2s; }
+/* Waiting without a known share (e.g. the browser finishing a saved file): a pulsing full bar. */
+.progress-fill.busy { width: 100% !important; animation: fillPulse 1.2s ease-in-out infinite alternate; }
+@keyframes fillPulse { from { opacity: 1; } to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .progress-fill.busy { animation: none; } }
 .progress-row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--text-secondary); margin-top: 6px; font-variant-numeric: tabular-nums; }
 
 .result { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 12px; }

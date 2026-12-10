@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.20.2 — 2026-12-10 — Just cut it keeps every track
+- *Just cut it* keeps **all tracks** of an MKV/WebM: every sound track (languages, commentary), subtitles and further video tracks — before, only the first video and sound track were copied
+- Subtitles keep how long they are shown
+- Cutting shows the time left; after 100 % a note says the browser is still finishing the file
+
 ### 0.20.1 — 2026-12-10 — MKV opens at once
 - *Just cut it* opens MKV/WebM files with an index (Cues — nearly every finished file) at once, whatever their size: only the header and the index are read; cutting reads just the part it copies
 - Files without an index are read in one pass (before: twice)

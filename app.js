@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.20.1';
+  const VERSION = '0.20.2';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -991,7 +991,7 @@
     const ds = Render.displaySize(cut.src);
     const wrap = video.parentElement;
     wrap.style.aspectRatio = ds.w && ds.h ? `${ds.w} / ${ds.h}` : '16 / 9';
-    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}`;
+    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}${cut.demux.trackCount > 2 ? ` · ${cut.demux.trackCount} tracks` : ''}`;
     $('ciNoPlay').hidden = true;
     const legacy = cut.demux.container === 'avi' || cut.demux.container === 'flv';
     // Size unknown (FLV without metadata): take it from the first picture.
@@ -1142,6 +1142,7 @@
     $('ciCancel').addEventListener('click', () => { if (cut.ctl) cut.ctl.abort(); });
     $('ciGo').addEventListener('click', () => runCutIt());
   }
+  const ciTimeLeft = (s) => (s < 50 ? 'less than a minute left' : s < 90 * 60 ? `about ${Math.round(s / 60)} min left` : `about ${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min left`);
   async function runCutIt() {
     if (cut.busy || !cut.src) return;
     if (cut.player) cut.player.pause();
@@ -1160,6 +1161,7 @@
     $('ciProgress').hidden = false;
     $('ciGo').disabled = true;
     const t0 = performance.now();
+    let eta = '', etaAt = 0;
     let lock = null;
     try { if (navigator.wakeLock) lock = await navigator.wakeLock.request('screen'); } catch (e) { lock = null; }
     const temps = [];
@@ -1170,13 +1172,23 @@
         const name = ciName(k);
         const prog = (f) => {
           if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-          $('ciFill').style.width = (((k + f) / parts.length) * 100).toFixed(1) + '%';
-          $('ciProgLabel').textContent = parts.length > 1 ? `Cutting part ${k + 1} of ${parts.length}… ${Math.floor(f * 100)} %` : `Cutting… ${Math.floor(f * 100)} %`;
+          const all = (k + f) / parts.length;
+          $('ciFill').style.width = (all * 100).toFixed(1) + '%';
+          // Time left: from the pace so far (first after a few seconds, then once a second).
+          const now = performance.now(), el = (now - t0) / 1000;
+          if (all > 0.01 && el > 4 && now - etaAt > 1000) { etaAt = now; eta = ciTimeLeft((el * (1 - all)) / all); }
+          $('ciProgLabel').textContent = (parts.length > 1 ? `Cutting part ${k + 1} of ${parts.length}… ${Math.floor(f * 100)} %` : `Cutting… ${Math.floor(f * 100)} %`) + (eta ? ` · ${eta}` : '');
         };
         const opts = { exactEnd: true, meta: cut.demux.meta || null };
         if (handle) {
           const w = await handle.createWritable();
-          try { await fmt.remux(cut.demux, p.in, p.out, (u8) => w.write(u8), prog, opts); await w.close(); } catch (e) { try { await w.abort(); } catch (er) { /* ignore */ } throw e; }
+          try {
+            await fmt.remux(cut.demux, p.in, p.out, (u8) => w.write(u8), prog, opts);
+            // The browser writes into a temporary file and only now moves (and checks) it: big files take a while.
+            $('ciProgLabel').textContent = 'Saving the file… the browser finishes it now, which can take a minute or two for big files.';
+            $('ciFill').classList.add('busy');
+            await w.close();
+          } catch (e) { try { await w.abort(); } catch (er) { /* ignore */ } throw e; }
           const f = await handle.getFile();
           outputs.push({ name: handle.name, size: f.size, saved: true });
         } else if (Project.canCopy()) {
@@ -1206,6 +1218,7 @@
       $('ciProgress').hidden = true;
     } finally {
       cut.busy = false; cut.ctl = null;
+      $('ciFill').classList.remove('busy');
       $('ciGo').disabled = false;
       if (lock) lock.release().catch(() => {});
       // Temporary copies go once the downloads have surely started.
