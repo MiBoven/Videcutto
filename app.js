@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.21.0';
+  const VERSION = '0.21.1';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -958,14 +958,14 @@
   // One line per sound track: number, language, name, codec, channels, rate → file type.
   function ciRenderTracks() {
     const list = $('ciTrackList');
-    list.hidden = cut.mode !== 'sound' || cut.sound.length < 2;
+    list.hidden = cut.mode !== 'sound' || !cut.sound.length;
     list.replaceChildren(...cut.sound.map((x) => {
       const li = document.createElement('li');
       li.className = x.plan ? '' : 'off';
       const lab = document.createElement('label');
       lab.className = 'check-row';
       const cb = document.createElement('input');
-      cb.type = 'checkbox'; cb.dataset.key = x.key; cb.checked = cut.pick.has(x.key); cb.disabled = !x.plan;
+      cb.type = 'checkbox'; cb.setAttribute('role', 'switch'); cb.dataset.key = x.key; cb.checked = cut.pick.has(x.key); cb.disabled = !x.plan;
       const sp = document.createElement('span');
       sp.textContent = [`${x.n}`, x.langName, x.name && `"${x.name}"`].filter(Boolean).join(' · ');
       const sm = document.createElement('small');
@@ -975,6 +975,11 @@
       li.append(lab);
       return li;
     }));
+  }
+  // "· 2 sound tracks · 1 other track" (subtitles, more video) — shown even for one sound track.
+  function ciTrackInfo() {
+    const ns = cut.sound.length, other = cut.demux.trackCount ? cut.demux.trackCount - 1 - ns : 0;
+    return ` · ${ns ? `${ns} sound track${ns > 1 ? 's' : ''}` : 'no sound'}${other > 0 ? ` · ${other} other track${other > 1 ? 's' : ''}` : ''}`;
   }
   function ciSetMode(mode) {
     cut.mode = mode;
@@ -1045,7 +1050,7 @@
     const ds = Render.displaySize(cut.src);
     const wrap = video.parentElement;
     wrap.style.aspectRatio = ds.w && ds.h ? `${ds.w} / ${ds.h}` : '16 / 9';
-    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}${cut.demux.trackCount > 2 ? ` · ${cut.demux.trackCount} tracks` : cut.sound.length > 1 ? ` · ${cut.sound.length} sound tracks` : ''}`;
+    $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}${ciTrackInfo()}`;
     $('ciNoPlay').hidden = true;
     const legacy = cut.demux.container === 'avi' || cut.demux.container === 'flv';
     // Size unknown (FLV without metadata): take it from the first picture.

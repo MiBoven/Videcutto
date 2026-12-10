@@ -833,3 +833,11 @@ body.picking #pvCanvas { cursor: crosshair !important; }
 .ci-tracks .check-row input { flex: none; margin-top: 1px; }
 .ci-tracks .check-row span { overflow-wrap: anywhere; }
 .ci-tracks small { display: block; color: var(--text-secondary); font-size: 12px; }
+/* 0.21.1: Just cut it — switches instead of check boxes */
+#cutModal input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; width: 36px; height: 20px; margin: 0; border-radius: 999px; background: var(--border); position: relative; cursor: pointer; transition: background .15s; }
+#cutModal input[type="checkbox"]::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transition: transform .15s; }
+#cutModal input[type="checkbox"]:checked { background: var(--accent); }
+#cutModal input[type="checkbox"]:checked::before { transform: translateX(16px); }
+#cutModal input[type="checkbox"]:disabled { opacity: .4; cursor: not-allowed; }
+#cutModal input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#cutModal .ci-tracks .check-row { align-items: center; }

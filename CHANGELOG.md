@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.21.1 — 2026-12-10 — Just cut it: switches, track count
+- *Just cut it* shows how many sound tracks a video has — also when it's only one (and other tracks like subtitles)
+- *Sound only* lists the track even when there's only one (codec, channels, file type)
+- Switches instead of check boxes (sound tracks, Several parts, As one ZIP file)
+
 ### 0.21.0 — 2026-12-10 — Just cut it: sound only
 - *Just cut it* can save **only the sound** (Save: Video / Sound only) — without re-encoding, start and end exact (sound has no keyframes)
 - Several sound tracks: pick one or several from a list with language, name, codec and channels; each becomes its own file, several files as one ZIP — also with several parts
