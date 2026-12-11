@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.22.1 — 2026-12-11 — Just cut it page fix
+- `/just-cut-it` no longer ends in "too many redirects" (the server's redirect for `/just-cut-it/` also caught `/just-cut-it` itself)
+- `/just-cut-it/` with a slash works too
+
 ### 0.22.0 — 2026-12-11 — Just cut it on its own page
 - `videcutto.michels.world/just-cut-it` (or `#just-cut-it`) shows only Just cut it: heading, a short note and a drop zone — choosing, dropping or pasting a video opens the cut window; works offline too
 - The installed app gets a shortcut *Just cut it* (long press on the app icon on Android, right-click on Windows)
