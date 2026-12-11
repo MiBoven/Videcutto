@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.22.0 — 2026-12-11 — Just cut it on its own page
+- `videcutto.michels.world/just-cut-it` (or `#just-cut-it`) shows only Just cut it: heading, a short note and a drop zone — choosing, dropping or pasting a video opens the cut window; works offline too
+- The installed app gets a shortcut *Just cut it* (long press on the app icon on Android, right-click on Windows)
+- The logo leads from there to the whole Videcutto
+
 ### 0.21.2 — 2026-12-10 — Start screen layout, export watchdog
 - Desktop: the start screen kept the wide editor layout after leaving a project (header and list side by side)
 - Export: when no frame gets done for 5 s, the browser console says what each part waits for (decoders, encoder) — to find the hangs

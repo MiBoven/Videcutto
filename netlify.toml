@@ -1,6 +1,18 @@
 [build]
   publish = "."
 
+# Just cut it only: the same page (index.html reads the path)
+[[redirects]]
+  from = "/just-cut-it/"
+  to = "/just-cut-it"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/just-cut-it"
+  to = "/index.html"
+  status = 200
+
 [[headers]]
   for = "/*"
   [headers.values]

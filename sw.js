@@ -1,5 +1,5 @@
 /* Videcutto service worker — offline support (stale-while-revalidate). */
-const CACHE = 'videcutto-v0.21.2';
+const CACHE = 'videcutto-v0.22.0';
 // Fonts are loaded when first used and kept across app updates.
 const FONT_CACHE = 'videcutto-fonts-1';
 const ASSETS = [
@@ -75,6 +75,13 @@ self.addEventListener('fetch', (event) => {
       if (res && res.ok) cache.put(req, res.clone());
       return res;
     }));
+    return;
+  }
+  // /just-cut-it is index.html as well (offline too); with a slash it would break the relative paths.
+  const path = new URL(req.url).pathname;
+  if (path === '/just-cut-it/') { event.respondWith(Response.redirect('/just-cut-it', 301)); return; }
+  if (path === '/just-cut-it' && req.mode === 'navigate') {
+    event.respondWith(caches.open(CACHE).then(async (cache) => (await cache.match('/index.html')) || fetch(req)));
     return;
   }
   event.respondWith(

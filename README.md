@@ -192,6 +192,7 @@ The clip panel has four tabs — **Clip**, **Crop**, **Position**, **Rotate**. O
 - **Create video** starts the export; **Download** the result, or **Share** it directly (e.g. to a messenger) on devices that support sharing files
 
 ### Just cut it (start screen) — Beta
+- **Own page:** `videcutto.michels.world/just-cut-it` (or `/#just-cut-it`) shows only Just cut it — a drop zone; choosing, dropping or pasting a video opens the cut window. The installed app has it as a **shortcut** (long press on the app icon on Android, right-click on Windows)
 - **Trim a video without re-encoding** — the picture and sound are copied as they are, so it takes seconds even for very big files (tens of GB) and the quality stays exactly the same. No project is created
 - Choose a video (MP4, MOV, M4V, **MKV, WebM, AVI, FLV**); drag the start and end handles, use *Start here* / *End here* at the playhead, or the arrow keys (start: previous/next keyframe; end: 1 s, with Shift 10 s). Play the selection with ▶
 - The **start can only lie on a keyframe** (phones write one every 1–2 s): the start handle snaps to them and a note shows where the cut really begins. The **end is exact**

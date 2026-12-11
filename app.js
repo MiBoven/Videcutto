@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.21.2';
+  const VERSION = '0.22.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -329,6 +329,8 @@
   // ---------------------------------------------------------------------------
   // Screens
   // ---------------------------------------------------------------------------
+  // /just-cut-it (or #just-cut-it): only Just cut it — a drop zone that opens its dialog.
+  const cutOnly = /^\/just-cut-it\/?$/i.test(location.pathname) || /^#just-cut-it$/i.test(location.hash);
   function showStart(fromBack) {
     // Leaving the editor in a browser tab: drop the back-button guard again.
     if (fromBack !== true && backGuarded() && !$('editorScreen').hidden) { skipPop++; history.back(); }
@@ -391,8 +393,10 @@
   });
 
   const brand = $('brand');
-  brand.addEventListener('click', showStart);
-  brand.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showStart(); } });
+  // Just cut it only: the logo leads to the whole app.
+  const goHome = () => { if (cutOnly) location.href = '/'; else showStart(); };
+  brand.addEventListener('click', goHome);
+  brand.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); } });
 
   if (!Render.hasWebCodecs()) {
     const n = $('noSupport');
@@ -1310,6 +1314,26 @@
     }
   }
   $('cutItBtn').addEventListener('click', () => openCutIt());
+  if (cutOnly) {
+    document.body.classList.add('cut-only');
+    $('startScreen').hidden = true;
+    $('cutScreen').hidden = false;
+    document.title = 'Just cut it · Videcutto';
+    const cd = $('cutDrop');
+    cd.addEventListener('click', () => openCutIt());
+    cd.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCutIt(); } });
+    ['dragenter', 'dragover'].forEach((ev) => cd.addEventListener(ev, (e) => { e.preventDefault(); cd.classList.add('drag'); }));
+    ['dragleave', 'drop'].forEach((ev) => cd.addEventListener(ev, (e) => { e.preventDefault(); cd.classList.remove('drag'); }));
+    // Dropped anywhere on the page (not into an open window): cut it.
+    document.addEventListener('dragover', (e) => { if ($('cutModal').hidden) e.preventDefault(); });
+    document.addEventListener('drop', async (e) => {
+      if (!$('cutModal').hidden || !e.dataTransfer.files.length) return;
+      e.preventDefault();
+      const list = await fromDataTransfer(e.dataTransfer);
+      if (list.length > 1) toast('One video at a time — taking the first one.', 3000);
+      if (list[0]) openCutIt(list[0].file);
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // Thumbnails
@@ -6360,6 +6384,7 @@
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') return;
     const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (files.length && cutOnly) { e.preventDefault(); openCutIt(files[0]); return; }
     if (files.length) {
       e.preventDefault();
       handleFiles(files.map((file) => ({ file, pasted: true })));
@@ -8527,6 +8552,7 @@
   (async () => {
     try { await Project.migrateLegacy(); } catch (e) { /* ignore */ }
     Project.cleanupOrphans().catch(() => {});
+    if (cutOnly) return; // Just cut it only: no projects
     if (await receiveShared()) { renderProjectList(); return; }
     const id = hashId();
     if (id) await openProject(id);
@@ -8579,7 +8605,10 @@
     openModal('shareModal');
     return true;
   }
-  window.addEventListener('hashchange', () => { const id = hashId(); if (id && id !== projectId) openProject(id); });
+  window.addEventListener('hashchange', () => {
+    if (/^#just-cut-it$/i.test(location.hash) && !cutOnly) { location.reload(); return; } // switch to Just cut it only
+    const id = hashId(); if (id && id !== projectId) openProject(id);
+  });
 
   // ---------------------------------------------------------------------------
   // Service worker
