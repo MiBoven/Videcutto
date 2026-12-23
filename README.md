@@ -128,7 +128,7 @@ A privacy-friendly video editor and compressor that runs entirely in your browse
 - The single project of versions 0.2–0.5 is moved into the list automatically
 
 ### Project files (.videcutto) — other devices & backups
-- **Save project file** (⇪ next to the project name, or *Export project file* on a project card) creates a `.videcutto` file (the extension is defined in one place, `PROJECT_EXT` in `app.js`; older extensions stay importable if the app is renamed):
+- **Save project file** (⇪ next to the project name, or *Export project file* on a project card) creates a `.videcutto` file (the extension is defined in one place, `PROJECT_EXT` in `js/app.js`; older extensions stay importable if the app is renamed):
   - **Project only** — cuts, canvas and settings, a few KB. On the other device the videos and images are selected again and recognised automatically (by file size)
   - **Project with all files** — everything included (trimmed working copies only contain the chosen part); the size is shown beforehand. Opens on the other device without selecting anything
 - **Download** or **Share** the file (cloud, USB stick, messenger, e-mail …)
@@ -257,37 +257,39 @@ The clip panel has four tabs — **Clip**, **Crop**, **Position**, **Rotate**. O
 
 Videcutto is vanilla HTML/CSS/JS. The only third-party code is **lamejs** (`vendor/lame.min.js`, LGPL — see `vendor/lamejs-LICENSE.txt`), the MP3 encoder, loaded only when an MP3 is created (browsers can't encode MP3 themselves); it may later be replaced by an own encoder.
 
-- **`mp4.js`** — a small ISO-BMFF demuxer and muxer. The demuxer reads only the `moov` box (plus the `moof` boxes of fragmented files, whose `trun` entries are turned into ordinary sample tables) and the exact byte ranges of the samples it needs (via `Blob.slice()` with an 8 MB read window), supporting H.264, HEVC, VP9 and AV1 video, AAC and Opus audio, rotation metadata and edit lists. The muxer writes a "fast start" MP4 (moov before mdat, interleaved in 0.5 s chunks, 64-bit offsets for files > 4 GB).
-- **`render.js`** — the export engine and the shared drawing code (`clipLayout` / `drawClip` / `composite`: crop, size, anchor + offset, rotation and flip, track opacity and layering, used identically by preview and export). The export walks a fixed frame grid: for every output frame it looks up the visible clip of each track, takes the matching frame from a forward-decoding **WebCodecs** reader per video clip (`VideoDecoder`, hardware-accelerated where available, started at the nearest keyframe), composites all tracks bottom to top onto a canvas (background color or blur from the main track) and encodes it with `VideoEncoder`. Everything waits on the codecs' events (`output`, `dequeue`) rather than on timers; each reader decodes a few frames ahead in its own loop, and readers of clips that start within 1.5 s are opened early so the frames from the keyframe to the in-point are already decoded at the cut. Audio is encoded at the same time as the picture. Longer videos (from 20 s / 120 s) are split into 2–3 parts that are encoded at the same time, each starting with a keyframe, and joined in order (differing SPS/PPS are carried in-band); if a part fails the export falls back to one part. Audio of all audible clips is decoded, resampled to 48 kHz stereo, mixed per track volume in 0.1 s blocks (clamped) and encoded with `AudioEncoder`; silence fills the gaps so audio and video stay in sync.
-- **`project.js`** — persistence: the projects in IndexedDB (`project:<id>`), shared/duplicated working copies with reference checks, working copies in the Origin Private File System, file handles of originals on desktop. `mp4.js` provides the lossless range copy (`remuxRange`) used for trimmed working copies: it copies the samples from the keyframe before the in-point, keeps the original sample descriptions and rotation, and streams straight to storage without holding the video in memory.
-- **`app.js`** — the UI: file and clipboard loading, pre-trim dialog, timeline, canvas and export settings, clip panel, undo/redo and the preview. The preview draws onto a `<canvas>` with the same compositing code as the export. A pool of `<video>`/`<audio>` elements supplies frames and sound — one per clip playing at the playhead plus the clips starting within the next 1.5 s (preloaded). Playback never stops: a wall clock always runs, and the bottom-most playing video drives the playhead as long as it keeps up (the clock slowly follows it). If it falls behind or gets stuck, the clock carries on and the video is re-synced in the background; only right after Play or a jump the preview waits up to ½ s for loading. Other elements follow by slightly changing their playback rate and are only re-positioned when they drift more than 0.5 s. When the preview stutters, the ⚠ note names the reason (which video couldn't keep up, had to be re-synced or loaded too slowly). Volumes above 100 % use Web Audio; if no sound arrives that way (some setups), the preview falls back to plain elements at most 100 % and says so.
+- **`js/formats/mp4.js`** — a small ISO-BMFF demuxer and muxer. The demuxer reads only the `moov` box (plus the `moof` boxes of fragmented files, whose `trun` entries are turned into ordinary sample tables) and the exact byte ranges of the samples it needs (via `Blob.slice()` with an 8 MB read window), supporting H.264, HEVC, VP9 and AV1 video, AAC and Opus audio, rotation metadata and edit lists. The muxer writes a "fast start" MP4 (moov before mdat, interleaved in 0.5 s chunks, 64-bit offsets for files > 4 GB).
+- **`js/render.js`** — the export engine and the shared drawing code (`clipLayout` / `drawClip` / `composite`: crop, size, anchor + offset, rotation and flip, track opacity and layering, used identically by preview and export). The export walks a fixed frame grid: for every output frame it looks up the visible clip of each track, takes the matching frame from a forward-decoding **WebCodecs** reader per video clip (`VideoDecoder`, hardware-accelerated where available, started at the nearest keyframe), composites all tracks bottom to top onto a canvas (background color or blur from the main track) and encodes it with `VideoEncoder`. Everything waits on the codecs' events (`output`, `dequeue`) rather than on timers; each reader decodes a few frames ahead in its own loop, and readers of clips that start within 1.5 s are opened early so the frames from the keyframe to the in-point are already decoded at the cut. Audio is encoded at the same time as the picture. Longer videos (from 20 s / 120 s) are split into 2–3 parts that are encoded at the same time, each starting with a keyframe, and joined in order (differing SPS/PPS are carried in-band); if a part fails the export falls back to one part. Audio of all audible clips is decoded, resampled to 48 kHz stereo, mixed per track volume in 0.1 s blocks (clamped) and encoded with `AudioEncoder`; silence fills the gaps so audio and video stay in sync.
+- **`js/project.js`** — persistence: the projects in IndexedDB (`project:<id>`), shared/duplicated working copies with reference checks, working copies in the Origin Private File System, file handles of originals on desktop. `js/formats/mp4.js` provides the lossless range copy (`remuxRange`) used for trimmed working copies: it copies the samples from the keyframe before the in-point, keeps the original sample descriptions and rotation, and streams straight to storage without holding the video in memory.
+- **`js/app.js`** — the UI: file and clipboard loading, pre-trim dialog, timeline, canvas and export settings, clip panel, undo/redo and the preview. The preview draws onto a `<canvas>` with the same compositing code as the export. A pool of `<video>`/`<audio>` elements supplies frames and sound — one per clip playing at the playhead plus the clips starting within the next 1.5 s (preloaded). Playback never stops: a wall clock always runs, and the bottom-most playing video drives the playhead as long as it keeps up (the clock slowly follows it). If it falls behind or gets stuck, the clock carries on and the video is re-synced in the background; only right after Play or a jump the preview waits up to ½ s for loading. Other elements follow by slightly changing their playback rate and are only re-positioned when they drift more than 0.5 s. When the preview stutters, the ⚠ note names the reason (which video couldn't keep up, had to be re-synced or loaded too slowly). Volumes above 100 % use Web Audio; if no sound arrives that way (some setups), the preview falls back to plain elements at most 100 % and says so.
 
 The preview uses the browser's native `<video>` decoding; the export uses WebCodecs, so what plays in the preview and what can be exported is decided by each browser's codec support.
 
 ## Files
 
+Files whose address is fixed (page, service worker, manifest, hosting settings) are at the repo root; `js/formats/` holds the readers and writers of the file formats.
+
 - `index.html` — markup
-- `style.css` — all styling
-- `app.js` — UI logic
-- `mp4.js` — MP4/MOV demuxer and muxer, incl. reading/writing metadata (date, place, camera); MOV with uncompressed sound
-- `mkv.js` — Matroska / WebM writer (EBML, clusters per keyframe, cues) and reader for *Just cut it* (block index, lossless copy of a range)
-- `avi.js` — AVI reader (OpenDML / idx1 index or scan) and writer (AVI 2.0 with idx1) for *Just cut it*
-- `flv.js` — FLV reader and writer (incl. Enhanced FLV, AMF0 metadata) for *Just cut it*
-- `preview.js` — *Just cut it* preview: the browser's own player, or for AVI/FLV repacking into MP4, MJPEG pictures and sound
-- `ogg.js` — Ogg Opus writer (OGG export; single pages for *Just cut it* sound)
-- `soundcut.js` — *Just cut it*, sound only: lists the sound tracks and copies one into a file of its own (M4A, plain stream, Ogg Opus, FLAC, WAV, MKA, MOV)
-- `gif.js` — animated GIF writer (median-cut palettes, dithering, LZW)
+- `css/style.css` — all styling
+- `js/app.js` — UI logic
+- `js/preview.js` — *Just cut it* preview: the browser's own player, or for AVI/FLV repacking into MP4, MJPEG pictures and sound
+- `js/soundcut.js` — *Just cut it*, sound only: lists the sound tracks and copies one into a file of its own (M4A, plain stream, Ogg Opus, FLAC, WAV, MKA, MOV)
+- `js/render.js` — WebCodecs export engine
+- `js/meta.js` — EXIF reader for photo metadata (date, GPS, camera)
+- `js/project.js` — autosave, working copies and file handles
+- `js/formats/mp4.js` — MP4/MOV demuxer and muxer, incl. reading/writing metadata (date, place, camera); MOV with uncompressed sound
+- `js/formats/mkv.js` — Matroska / WebM writer (EBML, clusters per keyframe, cues) and reader for *Just cut it* (block index, lossless copy of a range)
+- `js/formats/avi.js` — AVI reader (OpenDML / idx1 index or scan) and writer (AVI 2.0 with idx1) for *Just cut it*
+- `js/formats/flv.js` — FLV reader and writer (incl. Enhanced FLV, AMF0 metadata) for *Just cut it*
+- `js/formats/ogg.js` — Ogg Opus writer (OGG export; single pages for *Just cut it* sound)
+- `js/formats/gif.js` — animated GIF writer (median-cut palettes, dithering, LZW)
+- `js/formats/zip.js` — streaming ZIP writer/reader for project files
 - `vendor/lame.min.js` — lamejs MP3 encoder (LGPL), loaded on demand
-- `render.js` — WebCodecs export engine
-- `meta.js` — EXIF reader for photo metadata (date, GPS, camera)
-- `project.js` — autosave, working copies and file handles
-- `zip.js` — streaming ZIP writer/reader for project files
 - `fonts/` — built-in fonts (WOFF) and their licenses
+- `icons/` — `logo.svg`, `og-image.png` (link preview, 1200×630), `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-512x512.png`
 - `sw.js` — service worker (offline, stale-while-revalidate)
 - `manifest.json` — PWA manifest
 - `netlify.toml` — security headers (no `Permissions-Policy` on purpose)
 - `favicon.ico` — at the repo root for crawlers
-- `icons/` — `logo.svg`, `og-image.png` (link preview, 1200×630), `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-512x512.png`
 - `CHANGELOG.md` — version history
 
 ## Browser support

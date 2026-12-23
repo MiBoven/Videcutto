@@ -1,5 +1,8 @@
 # Changelog
 
+### 0.22.2 — 2026-12-24 — Tidier file structure
+- Scripts are now in `js/` (readers and writers of the file formats in `js/formats/`), the stylesheet in `css/` — nothing changes in the app itself
+
 ### 0.22.1 — 2026-12-11 — Just cut it page fix
 - `/just-cut-it` no longer ends in "too many redirects" (the server's redirect for `/just-cut-it/` also caught `/just-cut-it` itself)
 - `/just-cut-it/` with a slash works too
