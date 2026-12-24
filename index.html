@@ -417,6 +417,16 @@
       </div>
       <label class="check-row"><input type="checkbox" id="snapChk"> Snap to center and edges <span class="hint-inline">(hold Alt to move freely)</span></label>
       <p class="hint">Drag the clip in the preview to move it, pinch or scroll to resize (mouse: Shift = turn, Ctrl = size, Shift+Ctrl = free size). Parts outside the canvas are cut off.</p>
+      <div id="holdBox" hidden>
+        <span class="mini-label">Keep a point in place</span>
+        <p class="hint" id="holdHint"></p>
+        <div class="chips">
+          <button type="button" class="btn-chip" id="holdPick">Pick a point</button>
+          <button type="button" class="btn-chip" id="holdUpdate" hidden>Follow it in the whole clip</button>
+          <button type="button" class="btn-chip" id="holdCrop" hidden>Crop empty edges</button>
+          <button type="button" class="btn-chip" id="holdRemove" hidden>Remove</button>
+        </div>
+      </div>
     </div>
 
     <!-- Rotate & flip -->
@@ -1319,6 +1329,7 @@
         <li>Next to every color: a <strong>hex field</strong> and a <strong>pipette</strong> — tap it, then tap the spot in the preview.</li>
         <li><strong>Opacity</strong> (Clip tab) for every picture. On the main track Videcutto offers a color clip underneath.</li>
         <li>Optional snapping to centre and edges (Position tab) — hold <strong>Alt</strong> to move freely.</li>
+        <li><strong>Keep a point in place</strong> (Position tab, videos): tap <em>Pick a point</em>, then the point in the preview — it stays at the same place and the picture moves around it. If it slips, or was out of the picture for a while, move the playhead there and <em>Set the point again</em>. <em>Crop empty edges</em> or the canvas background <em>Blur</em> hides the edges.</li>
         <li>Each drag or slider move is <strong>one undo step</strong>.</li>
       </ul>
     </details>
@@ -1385,6 +1396,7 @@
 <script src="js/formats/gif.js"></script>
 <script src="js/meta.js"></script>
 <script src="js/render.js"></script>
+<script src="js/track.js"></script>
 <script src="js/preview.js"></script>
 <script src="js/project.js"></script>
 <script src="js/formats/zip.js"></script>

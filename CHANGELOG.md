@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.23.0 — 2026-12-24 — Keep a point in place
+- Position tab, videos: **Keep a point in place** — tap a point in the preview (the top of a tree, a face, a sign); Videcutto follows it through the clip and moves the picture so that it always stays at the same place, in the preview and in the created video
+- While the point is outside the picture its place is estimated from what is around it; the note in the tab says when. *Set the point again here* corrects it from any frame
+- *Crop empty edges* zooms in just far enough that no empty edges show
+
 ### 0.22.2 — 2026-12-24 — Tidier file structure
 - Scripts are now in `js/` (readers and writers of the file formats in `js/formats/`), the stylesheet in `css/` — nothing changes in the app itself
 

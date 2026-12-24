@@ -1,5 +1,5 @@
 /* Videcutto service worker — offline support (stale-while-revalidate). */
-const CACHE = 'videcutto-v0.22.2';
+const CACHE = 'videcutto-v0.23.0';
 // Fonts are loaded when first used and kept across app updates.
 const FONT_CACHE = 'videcutto-fonts-1';
 const ASSETS = [
@@ -18,6 +18,7 @@ const ASSETS = [
   '/vendor/lame.min.js',
   '/js/meta.js',
   '/js/render.js',
+  '/js/track.js',
   '/js/project.js',
   '/js/formats/zip.js',
   '/manifest.json',

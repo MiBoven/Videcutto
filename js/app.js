@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.22.2';
+  const VERSION = '0.23.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -1941,8 +1941,10 @@
     });
   }
   // Pick mode: the next tap/click on the preview takes the color under it.
+  // HOLD_POINT as target: the tap sets the point that is kept in place.
+  const HOLD_POINT = {};
   let pickTarget = null, pickBtn = null;
-  function startPick(input, btn) {
+  function startPick(input, btn, msg = 'Tap the preview to pick a color.') {
     if (pickTarget === input) { stopPick(); return; }
     stopPick();
     if (!allClips().length) { toast('Add a clip first.'); return; }
@@ -1950,7 +1952,7 @@
     btn.classList.add('on');
     document.body.classList.add('picking');
     renderPreview(); // without selection frame and guides
-    toast('Tap the preview to pick a color.', 2500);
+    toast(msg, 2500);
     if (window.matchMedia('(max-width: 899px)').matches) $('previewWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   function stopPick() {
@@ -1963,6 +1965,7 @@
     if (!pickTarget) return;
     e.preventDefault(); e.stopImmediatePropagation();
     const p = pvPoint(e);
+    if (pickTarget === HOLD_POINT) { stopPick(); setHoldPoint(p); return; }
     const px = pvCtx.getImageData(clamp(Math.round(p.x), 0, pv.width - 1), clamp(Math.round(p.y), 0, pv.height - 1), 1, 1).data;
     const hex = '#' + [px[0], px[1], px[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
     const input = pickTarget;
@@ -2971,6 +2974,7 @@
       if (f.crop.w < 0.999 || f.crop.h < 0.999) t.push('cropped');
       if (f.rot || f.flipH || f.flipV) t.push('rotated/flipped');
       if (f.fit === 'free' || f.scale !== 1 || f.dx || f.dy) t.push('moved/sized');
+      if (c.hold) t.push('point kept in place');
       const fx = (a) => { const x = Render.animOf(a); return [x.fade && 'fade', x.zoom && 'zoom ' + x.zoom, x.slide && 'slide', x.spin && 'spin', x.blur && 'blur', x.pop && 'pop'].filter(Boolean).join('+') || '—'; };
       if (c.vFadeIn > 0) t.push(`in: ${fx(c.animIn)} ${c.vFadeIn.toFixed(1)} s`);
       if (c.vFadeOut > 0) t.push(`out: ${fx(c.animOut)} ${c.vFadeOut.toFixed(1)} s`);
@@ -5597,7 +5601,7 @@
         const still = sel && c.id === sel.id && (gesture || cpTab === 'position' || cpTab === 'rotate' || cpTab === 'crop');
         const st = still ? { alpha: 1, fx: null, units: null } : Render.animState(c, t - c.start);
         const drawable = st.units && c.kind === 'text' ? renderTextCanvas(c, out.w, out.h, st.units).canvas : d.drawable;
-        return { drawable, w: d.w, h: d.h, rot: 0, tf: d.tf || c.tf, opacity: tr.opacity, isMain: ti === 0, isColor: d.isColor, alpha: st.alpha * (c.opacity == null ? 1 : c.opacity), fx: st.fx };
+        return { drawable, w: d.w, h: d.h, rot: 0, tf: d.tf || c.tf, opacity: tr.opacity, isMain: ti === 0, isColor: d.isColor, shift: d.shift, alpha: st.alpha * (c.opacity == null ? 1 : c.opacity), fx: st.fx };
       };
       const b = cs[cs.length - 1];
       if (cs.length > 1 && b.tIn) {
@@ -5651,12 +5655,22 @@
     if (isVideoClip(clip)) {
       const el = elOf(clip.id);
       if (!el || el.readyState < 2 || !el.videoWidth) return null;
-      return { drawable: el, w: el.videoWidth, h: el.videoHeight, isColor: false };
+      return { drawable: el, w: el.videoWidth, h: el.videoHeight, isColor: false, shift: Render.holdShift(clip.hold, frameTime(el)) };
     }
     return stillFor(clip, outW, outH);
   }
 
+  // Media time of the frame an element shows. While playing, currentTime can be a frame ahead of it.
+  const frameTime = (el) => {
+    const f = el.shownFrame;
+    if (el.paused || f == null || Math.abs(f - el.currentTime) > 0.2) return mediaTime(el);
+    return mediaTime(el) - el.currentTime + f;
+  };
   function hookVideo(v) {
+    if (v.requestVideoFrameCallback) {
+      const shown = (now, m) => { v.shownFrame = m.mediaTime; v.requestVideoFrameCallback(shown); };
+      v.requestVideoFrameCallback(shown);
+    }
     v.addEventListener('seeked', () => { if (!playing) renderPreview(); });
     v.addEventListener('loadeddata', () => { if (!playing) renderPreview(); });
     v.addEventListener('error', async () => {
@@ -5781,6 +5795,7 @@
     const c = tfRef();
     if (!c) return;
     $('fitToggle').hidden = c.kind === 'text'; // text: size = font size × slider
+    syncHoldUI();
     const t = Render.tfOf(c.tf);
     $('anchorGrid').querySelectorAll('button').forEach((b) => {
       const on = b.dataset.anchor === t.anchor;
@@ -5861,6 +5876,112 @@
   $('snapChk').checked = store.get('snapCenter', false); // off by default (0.12.1)
   if (isCoarse) document.querySelector('.hint-inline').hidden = true;
   $('snapChk').addEventListener('change', (e) => store.set('snapCenter', e.target.checked));
+
+  // --- Keep a point in place --------------------------------------------------
+  // clip.hold = { ref: { x, y }, picks: [{ t, x, y }], t: [], x: [], y: [], away: [[t0, t1]], lost: [[t0, t1]] }
+  // Times are media times, places a share of the whole picture. ref: where the point stays
+  // (its place in the frame in which it was set first, so that frame doesn't move).
+  function holdClip() {
+    const c = selClip();
+    return c && !multi() && playableVideo(c) ? c : null;
+  }
+  const holdCovers = (c) => c.in > c.hold.t[0] - 0.1 && c.out < c.hold.t[c.hold.t.length - 1] + 0.1;
+  function syncHoldUI() {
+    const c = holdClip();
+    $('holdBox').hidden = !c;
+    if (!c) return;
+    const h = c.hold;
+    $('holdPick').textContent = h ? 'Set the point again here' : 'Pick a point';
+    $('holdUpdate').hidden = !h || holdCovers(c);
+    $('holdCrop').hidden = $('holdRemove').hidden = !h;
+    let txt = 'A point you tap in the preview stays at the same place for the whole clip — the picture moves around it.';
+    if (h) {
+      // Times on the timeline of the parts to check (only those inside the clip).
+      const spans = [...h.away, ...h.lost].filter(([a, b]) => b >= c.in && a < c.out).sort((a, b) => a[0] - b[0])
+        .map(([a, b]) => [c.start + Math.max(a, c.in) - c.in, c.start + Math.min(b, c.out) - c.in]);
+      txt = !holdCovers(c) ? 'The clip is longer than the part in which the point was followed.'
+        : spans.length ? `The point can't be seen from ${fmtTime(spans[0][0])} to ${fmtTime(spans[spans.length - 1][1])}, so its place is estimated there. If it's wrong afterwards, move the playhead to a frame after that and set the point again.`
+          : 'The point stays in place. If it slips somewhere, move the playhead there and set it again.';
+    }
+    $('holdHint').textContent = txt;
+  }
+  $('holdPick').addEventListener('click', () => {
+    if (!holdClip()) return;
+    pause();
+    ensureVisible();
+    startPick(HOLD_POINT, $('holdPick'), 'Tap the point in the preview that should stay in place.');
+  });
+  window.addEventListener('pointerdown', (e) => { if (pickTarget === HOLD_POINT && e.target !== pv && !e.target.closest('#holdPick')) { stopPick(); renderPreview(); } });
+  function setHoldPoint(p) {
+    const c = holdClip();
+    const d = c && currentDrawable(c);
+    const t0 = viewTime();
+    if (!d || elOf(c.id).seeking || t0 < c.start || t0 >= clipEnd(c)) { toast('The clip isn\'t visible right now — move the playhead over it and try again.'); renderPreview(); return; }
+    const q = Render.sourcePoint(d.w, d.h, pv.width, pv.height, c.tf, p);
+    if (d.shift) { q.x -= d.shift.x; q.y -= d.shift.y; }
+    if (!(q.x > 0 && q.x < 1 && q.y > 0 && q.y < 1)) { toast('Tap a point inside the picture.'); renderPreview(); return; }
+    followPoint(c, { t: frameTime(elOf(c.id)), ...q });
+  }
+  $('holdUpdate').addEventListener('click', () => { const c = holdClip(); if (c && c.hold) followPoint(c, null); });
+  async function followPoint(clip, pick) {
+    const src = srcOf(clip), h = clip.hold;
+    const picks = (h ? h.picks : []).filter((k) => k.t >= clip.in - 0.05 && k.t < clip.out && !(pick && Math.abs(k.t - pick.t) < 0.02));
+    if (pick) picks.push(pick);
+    else if (!picks.length) { // the clip was cut: go on from a known place
+      const t = clamp(h.t.find((x) => x >= clip.in) || clip.in, clip.in, clip.out - 0.01), s = Render.holdShift(h, t);
+      picks.push({ t, x: h.ref.x - s.x, y: h.ref.y - s.y });
+    }
+    const ctl = new AbortController();
+    showBusy('Following the point…', `Looking for it in every frame of "${src.name}".`, ctl);
+    try {
+      const r = await Track.trackPoint({
+        source: src, from: clip.in - src.base, to: clip.out - src.base,
+        picks: picks.map((k) => ({ ...k, t: k.t - src.base + 0.001 })), signal: ctl.signal, onProgress: busyProgress,
+      });
+      const f = findClip(clip.id);
+      if (!f) return;
+      const round = (v, n) => Math.round(v * n) / n;
+      const spans = (l) => l.map(([a, b]) => [a + src.base, b + src.base]);
+      const hold = {
+        ref: h ? h.ref : { x: pick.x, y: pick.y }, picks,
+        t: r.ts.map((v) => round(v + src.base, 1e4)), x: r.xs.map((v) => round(v, 1e5)), y: r.ys.map((v) => round(v, 1e5)),
+        away: spans(r.away), lost: spans(r.lost),
+      };
+      commit(() => { f.tr.clips[f.tr.clips.indexOf(f.clip)] = { ...f.clip, hold }; });
+      toast(r.lost.length || r.away.length ? 'Done — but the point can\'t be seen all the time. See the note in the Position tab.' : 'Done — the point stays in place.', 4000);
+    } catch (e) {
+      if (e && e.name === 'AbortError') toast('Cancelled.');
+      else if (e && e.name === 'NotReadableError') lostAccess([src]);
+      else { console.error(e); toast('The point couldn\'t be followed: ' + (e && e.message ? e.message : e), 6000); }
+    } finally {
+      hideBusy();
+      renderPreview();
+    }
+  }
+  $('holdRemove').addEventListener('click', () => { if (holdClip()) updateSelected({ hold: undefined }); });
+  // The biggest frame (same shape as the picture) that is filled in every frame of the clip.
+  $('holdCrop').addEventListener('click', () => {
+    const c = holdClip();
+    if (!c || !c.hold) return;
+    const h = c.hold;
+    let x0 = 0, y0 = 0, x1 = 1, y1 = 1;
+    h.t.forEach((t, i) => {
+      if (t < c.in - 0.05 || t > c.out) return;
+      const sx = h.ref.x - h.x[i], sy = h.ref.y - h.y[i];
+      x0 = Math.max(x0, sx); x1 = Math.min(x1, 1 + sx); y0 = Math.max(y0, sy); y1 = Math.min(y1, 1 + sy);
+    });
+    const k = Math.min(x1 - x0, y1 - y0);
+    // As close to the point as possible.
+    const x = clamp(h.ref.x - k / 2, x0, x1 - k), y = clamp(h.ref.y - k / 2, y0, y1 - k);
+    const m = 0.02;
+    if (k < 0.15 || h.ref.x < x + m || h.ref.x > x + k - m || h.ref.y < y + m || h.ref.y > y + k - m) {
+      toast('Not possible here: the point comes too close to the edge of the picture. Set the size by hand, or use the canvas background "Blur".', 6000);
+      return;
+    }
+    ensureVisible();
+    setTf({ crop: { x, y, w: k, h: k }, cropRatio: null });
+    toast(`Cropped to ${Math.round(k * 100)} % of the picture — no empty edges.`, 3500);
+  });
 
   // Rotate & flip
   const normAngle = (a) => { a = ((a + 180) % 360 + 360) % 360 - 180; return a === -180 ? 180 : a; };
@@ -6038,7 +6159,12 @@
     pvCtx.save();
     pvCtx.fillStyle = '#0d0d0d';
     pvCtx.fillRect(0, 0, W, H);
-    pvCtx.drawImage(d.drawable, cg.ox, cg.oy, cg.fw, cg.fh);
+    pvCtx.save();
+    pvCtx.beginPath();
+    pvCtx.rect(cg.ox, cg.oy, cg.fw, cg.fh);
+    pvCtx.clip();
+    pvCtx.drawImage(d.drawable, cg.ox + (d.shift ? d.shift.x * cg.fw : 0), cg.oy + (d.shift ? d.shift.y * cg.fh : 0), cg.fw, cg.fh);
+    pvCtx.restore();
     const r = cropRectPx(t, cg);
     pvCtx.fillStyle = 'rgba(0,0,0,.6)';
     pvCtx.beginPath();
@@ -7072,7 +7198,7 @@
       return e;
     };
     const expClip0 = (c, start) => {
-      if (isVideoClip(c)) { const src = srcOf(c); return { kind: 'video', source: src, start, in: c.in - src.base, out: c.out - src.base, muted: c.muted, tf: c.tf, ...sound(c) }; }
+      if (isVideoClip(c)) { const src = srcOf(c); return { kind: 'video', source: src, start, in: c.in - src.base, out: c.out - src.base, muted: c.muted, tf: c.tf, hold: c.hold, ...sound(c) }; }
       if (c.kind === 'audio') { const src = srcOf(c); const b = src.base || 0; return { kind: 'audio', source: src, start, in: c.in - b, out: c.out - b, muted: c.muted, ...sound(c) }; }
       const still = stillFor(c, s.width, s.height);
       if (still && c.kind === 'text') still.frameAt = (u) => renderTextCanvas(c, s.width, s.height, u).canvas;

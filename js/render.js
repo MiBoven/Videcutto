@@ -211,8 +211,9 @@
    * src: VideoFrame / <video> / ImageBitmap / canvas; rawW/rawH its size;
    * metaRot: rotation stored in the file (clockwise degrees).
    * bgMode: 'blur' or anything else for the plain color bg.
+   * shift: moves the picture inside its frame ({ x, y }, share of the picture; see holdShift).
    */
-  function drawClip(ctx, src, rawW, rawH, metaRot, W, H, tfIn, bgMode, bg, fx) {
+  function drawClip(ctx, src, rawW, rawH, metaRot, W, H, tfIn, bgMode, bg, fx, shift) {
     const r = ((metaRot || 0) % 360 + 360) % 360;
     const rotated = r === 90 || r === 270;
     const sw = rotated ? rawH : rawW, sh = rotated ? rawW : rawH;
@@ -244,7 +245,7 @@
     // Full (uncropped) picture positioned so that the crop rect fills the clip.
     const fw = sw * g.s, fh = sh * g.s;
     const x0 = -g.dw / g.sx / 2 - t.crop.x * fw, y0 = -g.dh / g.sy / 2 - t.crop.y * fh;
-    ctx.translate(x0 + fw / 2, y0 + fh / 2);
+    ctx.translate(x0 + fw / 2 + (shift ? shift.x * fw : 0), y0 + fh / 2 + (shift ? shift.y * fh : 0));
     ctx.rotate(r * Math.PI / 180);
     ctx.imageSmoothingEnabled = true;
     // The expensive filter only pays off when the picture is really scaled.
@@ -253,6 +254,28 @@
     ctx.imageSmoothingQuality = same ? 'low' : 'high';
     ctx.drawImage(src, -rawW * g.s / 2, -rawH * g.s / 2, rawW * g.s, rawH * g.s);
     ctx.restore();
+  }
+
+  /** The other way round: which point of the picture (0…1, before the shift) is at p on the canvas? */
+  function sourcePoint(sw, sh, W, H, tfIn, p) {
+    const t = tfOf(tfIn), g = clipLayout(sw * t.crop.w, sh * t.crop.h, W, H, t);
+    const turn = (x, y, a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)];
+    let [x, y] = turn(p.x - g.cx, p.y - g.cy, -g.rad);
+    if (t.flipH) x = -x;
+    if (t.flipV) y = -y;
+    if (g.fineRad) { [x, y] = turn(x, y, -g.fineRad); x /= g.k; y /= g.k; }
+    return { x: (x + g.dw / 2) / g.sx / (sw * g.s) + t.crop.x, y: (y + g.dh / 2) / g.sy / (sh * g.s) + t.crop.y };
+  }
+
+  /**
+   * "Keep a point in place": how far the picture is shifted in the frame shown at media time t.
+   * hold: { ref: { x, y } where the point stays, t: [], x: [], y: [] its place in every frame, … }
+   */
+  function holdShift(hold, t) {
+    if (!hold || !hold.t.length) return null;
+    let lo = 0, hi = hold.t.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (hold.t[m] <= t + 0.002) lo = m; else hi = m - 1; }
+    return { x: hold.ref.x - hold.x[lo], y: hold.ref.y - hold.y[lo] };
   }
 
   // Cheap, universally supported blur: draw tiny, then scale up smoothly.
@@ -449,7 +472,7 @@
     for (const l of layers) {
       if (l.trans) { drawTransition(ctx, W, H, l, bg, bgMode); continue; }
       ctx.globalAlpha = (l.opacity == null ? 1 : l.opacity) * (l.alpha == null ? 1 : l.alpha);
-      drawClip(ctx, l.drawable, l.w, l.h, l.rot, W, H, l.tf, 'none', null, l.fx);
+      drawClip(ctx, l.drawable, l.w, l.h, l.rot, W, H, l.tf, 'none', null, l.fx, l.shift);
     }
     ctx.restore();
   }
@@ -482,7 +505,7 @@
       }
     }
     x.globalAlpha = l.alpha == null ? 1 : l.alpha;
-    drawClip(x, l.drawable, l.w, l.h, l.rot, W, H, l.tf, 'none', null, l.fx);
+    drawClip(x, l.drawable, l.w, l.h, l.rot, W, H, l.tf, 'none', null, l.fx, l.shift);
     x.globalAlpha = 1;
   }
   const smooth = (p) => p * p * (3 - 2 * p);
@@ -1178,7 +1201,7 @@
               // A part can begin in the middle of a clip: start decoding there.
               if (!r) { r = new VideoReader(c, Math.max(c.in, c.in + (t - c.start))); readers.set(c, r); }
               const f = await r.frameAt(c.in + (t - c.start), signal);
-              return f ? { ...base, drawable: f, w: f.displayWidth, h: f.displayHeight, rot: c.source.rotation, isColor: false } : null;
+              return f ? { ...base, drawable: f, w: f.displayWidth, h: f.displayHeight, rot: c.source.rotation, isColor: false, shift: holdShift(c.hold, f.timestamp / 1e6 + (c.source.base || 0)) } : null;
             }
             if (c.still && st.units && c.still.frameAt) return { ...base, drawable: c.still.frameAt(st.units), w: c.still.w, h: c.still.h, rot: 0, isColor: false };
             if (c.still) return { ...base, drawable: c.still.drawable, w: c.still.w, h: c.still.h, rot: 0, isColor: c.still.isColor };
@@ -1352,6 +1375,6 @@
 
   global.Render = {
     QUALITY, presetBitrate, computeOutput, estimateSize, drawClip, composite, clipAtTime, clipLayout, tfOf, DEFAULT_TF, ANCHORS, displaySize,
-    hasWebCodecs, canDecodeVideo, canDecodeAudio, canEncodeHevc, canEncodeVideo, exportTimeline, FORMATS, GIF_MAX, fpsValue, audioPeaks, clipGain, pictureAlpha, rotModeOf, animState, fxAt, animOf, clipsAtTime, TRANSITIONS,
+    hasWebCodecs, canDecodeVideo, canDecodeAudio, canEncodeHevc, canEncodeVideo, exportTimeline, FORMATS, GIF_MAX, fpsValue, audioPeaks, clipGain, pictureAlpha, rotModeOf, animState, fxAt, animOf, clipsAtTime, TRANSITIONS, VideoReader, sourcePoint, holdShift,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
