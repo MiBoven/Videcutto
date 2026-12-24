@@ -37,6 +37,10 @@
       while (n >= 255) { lacing.push(255); n -= 255; }
       lacing.push(n);
     }
+    return rawPage(serial, lacing, packets, granule, flags, seq);
+  }
+  // The same from ready lacing values (packets may go on over several pages; flag 1 = continued).
+  function rawPage(serial, lacing, packets, granule, flags, seq) {
     const h = new Uint8Array(27 + lacing.length);
     const v = new DataView(h.buffer);
     h.set(te.encode('OggS'));
@@ -48,6 +52,36 @@
     h.set(lacing, 27);
     v.setUint32(22, crc32([h, ...packets]), true);
     return [h, ...packets];
+  }
+  /**
+   * Writes packets of any size as Ogg pages of about a second: add(packet, granule)
+   * (the sample position after it), flush() ends a page, end(granule) the stream.
+   */
+  class Pager {
+    constructor(serial, push, perPage) { Object.assign(this, { serial, push, perPage, seq: 0, lac: [], body: [], gran: -1, from: 0, cont: false }); }
+    async _page(last) {
+      const flags = (this.cont ? 1 : 0) | (this.seq === 0 ? 2 : 0) | (last ? 4 : 0);
+      this.cont = this.lac.length > 0 && this.lac[this.lac.length - 1] === 255;
+      for (const x of rawPage(this.serial, this.lac, this.body, this.gran, flags, this.seq++)) await this.push(x);
+      this.lac = []; this.body = []; this.from = Math.max(this.from, this.gran); this.gran = -1;
+    }
+    async add(u8, granule) {
+      if (this.gran >= 0 && this.gran - this.from >= this.perPage) await this._page(false);
+      for (let o = 0; ;) {
+        if (this.lac.length === 255) await this._page(false);
+        const room = 255 - this.lac.length, left = u8.length - o, full = Math.min(room, Math.floor(left / 255));
+        for (let i = 0; i < full; i++) this.lac.push(255);
+        let n = full * 255;
+        const done = full < room;
+        if (done) { this.lac.push(left - n); n = left; }
+        if (n) this.body.push(u8.subarray(o, o + n));
+        o += n;
+        if (done) break;
+      }
+      this.gran = granule;
+    }
+    async flush() { if (this.lac.length) await this._page(false); }
+    async end(granule) { this.gran = granule; await this._page(true); }
   }
   // OpusTags with just the vendor string.
   function opusTags(vendorName = 'Videcutto') {
@@ -114,5 +148,5 @@
     }
   }
 
-  global.OGG = { OpusMuxer, page, opusTags };
+  global.OGG = { OpusMuxer, Pager, page, opusTags };
 })(typeof window !== 'undefined' ? window : globalThis);

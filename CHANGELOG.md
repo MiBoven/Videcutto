@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.24.0 — 2026-12-24 — Just cut it: sound files
+- *Just cut it* also cuts **sound files** without re-encoding: MP3, MP2, M4A/M4B (AAC, ALAC), AAC, OGG (Vorbis, Opus, FLAC), Opus, WAV, FLAC, AC-3, E-AC-3, DTS, AIFF, MKA and sound-only WebM — each keeps its format (AIFF becomes WAV)
+- Sound files can be saved **as a video with a black picture** — two hours take a second or two, since the sound is only copied and the picture needs no encoder
+- MP3: fresh index (right length and seeking, also with varying bitrate); title, artist and cover stay, chapters of the original are dropped. The preview finds exact positions in MP3 and AAC files
+- The share menu offers *Just cut it* for a sound file too
+
 ### 0.23.0 — 2026-12-24 — Keep a point in place
 - Position tab, videos: **Keep a point in place** — tap a point in the preview (the top of a tree, a face, a sign); Videcutto follows it through the clip and moves the picture so that it always stays at the same place, in the preview and in the created video
 - While the point is outside the picture its place is estimated from what is around it; the note in the tab says when. *Set the point again here* corrects it from any frame

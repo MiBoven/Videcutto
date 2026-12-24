@@ -100,11 +100,11 @@
 <!-- ===================== Just cut it only (/just-cut-it, #just-cut-it) ===================== -->
 <main id="cutScreen" hidden>
   <h2 class="cut-only-title">Just cut it <span class="beta-tag">Beta</span></h2>
-  <p class="cut-only-sub">Trim a video without re-encoding — or save only its sound. In seconds, even for huge files; nothing is uploaded.</p>
-  <div class="drop" id="cutDrop" tabindex="0" role="button" aria-label="Choose a video to cut">
+  <p class="cut-only-sub">Trim a video or a sound file without re-encoding — or save only the sound of a video, or a sound file as a video. In seconds, even for huge files; nothing is uploaded.</p>
+  <div class="drop" id="cutDrop" tabindex="0" role="button" aria-label="Choose a video or sound file to cut">
     <svg class="drop-icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z"/></svg>
-    <p><strong>Click to choose a video</strong><br><span>or drag &amp; drop or paste (Ctrl+V) it here</span></p>
-    <p class="drop-formats">MP4 · MOV · M4V · MKV · WebM · AVI · FLV</p>
+    <p><strong>Click to choose a video or sound file</strong><br><span>or drag &amp; drop or paste (Ctrl+V) it here</span></p>
+    <p class="drop-formats">MP4 · MOV · M4V · MKV · WebM · AVI · FLV<br>MP3 · M4A · AAC · OGG · Opus · WAV · FLAC · AC-3 · DTS · AIFF</p>
   </div>
   <a class="link-btn center cut-only-more" href="/">Open the whole Videcutto →</a>
 </main>
@@ -845,6 +845,7 @@
       <div class="segment small" id="ciMode">
         <button type="button" class="seg-btn active" data-mode="video">Video</button>
         <button type="button" class="seg-btn" data-mode="sound">Sound only</button>
+        <button type="button" class="seg-btn" data-mode="black" hidden>Video (black picture)</button>
       </div>
     </div>
     <ul class="ci-tracks" id="ciTrackList" hidden></ul>
@@ -1240,7 +1241,7 @@
       <summary>Getting started</summary>
       <ul>
         <li>Choose, drop or paste (Ctrl+V) videos and images on the start screen — each choice starts a <strong>new project</strong>. <em>Start with an empty canvas</em> begins with a color clip.</li>
-        <li><strong>Just cut it</strong> trims a video (MP4, MOV, MKV, WebM, AVI, FLV) without re-encoding — in seconds, even huge files; the start snaps to keyframes, several parts are possible.</li>
+        <li><strong>Just cut it</strong> trims a video (MP4, MOV, MKV, WebM, AVI, FLV) without re-encoding — in seconds, even huge files; the start snaps to keyframes, several parts are possible. It also cuts <strong>sound files</strong> (MP3, M4A, AAC, OGG, Opus, WAV, FLAC, AC-3, DTS, AIFF, MKA) and can save them as a video with a black picture.</li>
         <li>The <strong>installed app</strong> appears in the phone's share menu — share a video to Videcutto to start a project, cut it or convert it.</li>
         <li>Phones: <strong>Gallery</strong> is quick, <strong>Files</strong> keeps the original file names.</li>
         <li>Big videos can be <strong>pre-trimmed</strong> first — only the chosen part goes onto the timeline.</li>
@@ -1392,6 +1393,8 @@
 <script src="js/formats/avi.js"></script>
 <script src="js/formats/flv.js"></script>
 <script src="js/formats/ogg.js"></script>
+<script src="js/formats/audio.js"></script>
+<script src="js/formats/black.js"></script>
 <script src="js/soundcut.js"></script>
 <script src="js/formats/gif.js"></script>
 <script src="js/meta.js"></script>

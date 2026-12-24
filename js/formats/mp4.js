@@ -51,7 +51,8 @@
   /**
    * Streams a file made of parts to write(u8) in 4 MB pieces. A part is a
    * Uint8Array or a lazy part { lazy: true, length, ref: { t: track, i } } whose
-   * bytes are read from `blob` at track.samples.offsets[i] (sizes[i] bytes), or
+   * bytes are read from `blob` at track.samples.offsets[i] (sizes[i] bytes), one
+   * with ref: { read } (an async function returning the bytes), or
    * { lazy: true, length, at } for a plain byte range at `at`.
    */
   async function writeParts(parts, blob, write, onProgress = () => {}) {
@@ -69,6 +70,7 @@
     for (const x of parts) {
       if (!x.lazy) { await push(x); continue; }
       if (x.at != null) { await push(await reader.read(x.at, x.length)); continue; }
+      if (x.ref.read) { await push(await x.ref.read()); continue; }
       const s = x.ref.t.samples;
       await push(await reader.read(s.offsets[x.ref.i], s.sizes[x.ref.i]));
     }
@@ -715,7 +717,25 @@
     return out;
   }
 
-  async function demux(blob) {
+  // iTunes tags (title, artist, cover …) of an M4A as the raw 'meta' box — without
+  // the gapless data (iTunSMPB), which holds the length of the whole file.
+  function itunesMeta(moov) {
+    const m = findPath(moov, ['udta', 'meta'], 8, moov.length);
+    if (!m) return null;
+    const kids = [];
+    let any = false;
+    for (const b of boxes(moov, m.data + 4, m.end)) {
+      if (b.type === 'hdlr') kids.push(moov.slice(b.start, b.end));
+      if (b.type !== 'ilst') continue;
+      const items = [...boxes(moov, b.data, b.end)].filter((x) => !(x.type === '----' && td.decode(moov.subarray(x.data, x.end)).includes('iTunSMPB')));
+      any = items.length > 0;
+      kids.push(box('ilst', ...items.map((x) => moov.slice(x.start, x.end))));
+    }
+    return any ? box('meta', new Uint8Array(4), ...kids) : null;
+  }
+
+  // opts.audioOnly: a sound file (M4A) — pictures in it (chapter images) don't count as video.
+  async function demux(blob, opts = {}) {
     const reader = new BlobReader(blob);
     const top = await readTopLevel(reader);
     const moovInfo = top.find((b) => b.type === 'moov');
@@ -741,11 +761,14 @@
       if (t.type === 'audio') audios.push(t);
     }
     const audio = audios[0] || null;
-    if (!video) throw new Error('No video track found');
-    const duration = Math.max(video.duration, audio ? audio.duration : 0);
+    if (opts.audioOnly) video = null;
+    if (!video && !(opts.audioOnly && audio)) throw new Error(opts.audioOnly ? 'No sound track found' : 'No video track found');
+    const duration = Math.max(video ? video.duration : 0, audio ? audio.duration : 0);
     let meta = {};
     try { meta = readMeta(moov); } catch (e) { meta = {}; }
-    return { reader, video, audio, audios, duration, blob, fragmented: !!fragments, meta };
+    const d = { reader, video, audio, audios, duration, blob, fragmented: !!fragments, meta };
+    if (!video) try { d.itunes = itunesMeta(moov); } catch (e) { d.itunes = null; }
+    return d;
   }
 
   // Index of the last sample (in decode order) whose pts <= t. Samples are in
@@ -841,13 +864,15 @@
      * @param {object} opts
      *   video: { codec: 'avc'|'hevc', width, height, description }
      *   audio: { codec: 'aac'|'opus'|'pcm', sampleRate, channels, description } | null
-     *          ('pcm': 16-bit little-endian interleaved blocks, for QuickTime)
+     *          ('pcm': little-endian interleaved blocks, 16-bit or as in bits / float, for QuickTime)
+     *          also 'mp3', 'ac3' / 'eac3' (description: the dac3 / dec3 payload), 'flac' (STREAMINFO block)
      *   qt:    true for a QuickTime .mov (brand "qt  ")
      */
     constructor(opts) {
       this.tracks = [];
       this.qt = !!opts.qt;
       this.meta = opts.meta || null; // see readMeta()
+      this.itunes = opts.itunes || null; // raw iTunes 'meta' box, written instead of meta's fields
       if (opts.video) {
         this.tracks.push({ kind: 'video', id: 1, timescale: 90000, cfg: opts.video, samples: [] });
       }
@@ -881,7 +906,7 @@
       const n = s.length;
       if (t.cfg.codec === 'pcm') {
         // Uncompressed: every block holds many samples of 1 tick each (4 bytes: 16-bit stereo).
-        const frames = s.map((x) => x.size / (2 * t.cfg.channels));
+        const frames = s.map((x) => x.size / (((t.cfg.bits || 16) / 8) * t.cfg.channels));
         const dtsT = [];
         let acc = 0;
         for (const f of frames) { dtsT.push(acc); acc += f; }
@@ -921,10 +946,20 @@
       }
       const w = new Writer();
       w.zeros(6); w.u16(1);
+      if (c.codec === 'pcm' && (c.float || (c.bits || 16) !== 16)) {
+        // Other uncompressed sound: QuickTime's version 2 description.
+        const f = new Uint8Array(8);
+        dv(f).setFloat64(0, c.sampleRate);
+        w.u16(2); w.u16(0); w.u32(0); w.u16(3); w.u16(16); w.i16(-2); w.u16(0); w.u32(65536); w.u32(72);
+        w.bytes(f); w.u32(c.channels); w.u32(0x7F000000); w.u32(c.bits); w.u32(c.float ? 1 | 8 : c.bits > 8 ? 4 | 8 : 8); w.u32((c.bits / 8) * c.channels); w.u32(1);
+        return box('lpcm', w.toU8());
+      }
       w.zeros(8);
       w.u16(c.channels); w.u16(16); w.u16(0); w.u16(0);
-      w.u32((c.codec === 'opus' ? 48000 : c.sampleRate) * 65536 >>> 0);
+      w.u32(c.codec === 'opus' ? 48000 * 65536 : c.sampleRate > 65535 ? 0 : c.sampleRate * 65536);
       if (c.codec === 'pcm') return box('sowt', w.toU8());
+      if (c.codec === 'ac3' || c.codec === 'eac3') { w.bytes(box(c.codec === 'ac3' ? 'dac3' : 'dec3', c.description)); return box(c.codec === 'ac3' ? 'ac-3' : 'ec-3', w.toU8()); }
+      if (c.codec === 'flac') { w.bytes(fullBox('dfLa', 0, 0, (x) => x.bytes(c.description))); return box('fLaC', w.toU8()); }
       if (c.codec === 'opus') {
         // dOps (big-endian). Pre-skip from OpusHead if the encoder provided it.
         let preSkip = 312;
@@ -1012,7 +1047,7 @@
         if (!last || last[1] !== ch.count) stscRuns.push([i + 1, ch.count]);
       });
       parts.push(fullBox('stsc', 0, 0, (w) => { w.u32(stscRuns.length); for (const [f, c] of stscRuns) { w.u32(f); w.u32(c); w.u32(1); } }));
-      if (p.pcm) parts.push(fullBox('stsz', 0, 0, (w) => { w.u32(2 * t.cfg.channels); w.u32(p.mediaDuration); }));
+      if (p.pcm) parts.push(fullBox('stsz', 0, 0, (w) => { w.u32(((t.cfg.bits || 16) / 8) * t.cfg.channels); w.u32(p.mediaDuration); }));
       else parts.push(fullBox('stsz', 0, 0, (w) => { w.u32(0); w.u32(t.samples.length); for (const s of t.samples) w.u32(s.size); }));
       parts.push(fullBox('co64', 0, 0, (w) => { w.u32(chunkOffsets.length); for (const o of chunkOffsets) w.u64(o); }));
       const stbl = box('stbl', ...parts);
@@ -1023,7 +1058,8 @@
 
     // Computes the file layout. Returns the header bytes (ftyp + moov + mdat
     // header) and the samples in the order their bytes must follow.
-    layout() {
+    // opts.external: size of a file that follows as it is; its samples lie at sample.at.
+    layout(opts = {}) {
       const tracks = this.tracks.filter((t) => t.samples.length);
       for (const t of tracks) this._prepare(t);
 
@@ -1035,8 +1071,8 @@
         const pcm = t.prep.pcm;
         t.samples.forEach((s, i) => {
           const time = t.prep.dtsT[i] / t.timescale;
-          if (!cur || pcm || time - cur.time >= 0.5) {
-            cur = { track: t, time, first: i, count: 0, items: 0, size: 0 };
+          if (!cur || pcm || time - cur.time >= 0.5 || (opts.external && s.at !== cur.at + cur.size)) {
+            cur = { track: t, time, at: s.at, first: i, count: 0, items: 0, size: 0 };
             t.chunks.push(cur);
             chunkList.push(cur);
           }
@@ -1059,7 +1095,7 @@
           w.zeros(24); w.u32(tracks.length + 1);
         });
         const traks = tracks.map((t) => this._trak(t, movieTs, offsetsFor(t), t.chunks));
-        return box('moov', mvhd, ...traks, ...(this.meta ? metaBoxes(this.meta) : []));
+        return box('moov', mvhd, ...traks, ...(this.itunes ? [box('udta', this.itunes)] : this.meta ? metaBoxes(this.meta) : []));
       };
 
       const ftyp = this.qt ? box('ftyp', (() => { const w = new Writer(); w.str('qt  '); w.u32(0x200); w.str('qt  '); return w.toU8(); })())
@@ -1070,10 +1106,11 @@
       const placeholder = buildMoov((t) => new Array(t.chunks.length).fill(0));
       let mdatPayload = 0;
       for (const c of chunkList) mdatPayload += c.size;
+      if (opts.external) mdatPayload = opts.external;
       const large = mdatPayload + 8 > 0xffffffff;
       const mdatHeader = large ? 16 : 8;
       let pos = ftyp.length + placeholder.length + mdatHeader;
-      for (const c of chunkList) { c.offset = pos; pos += c.size; }
+      for (const c of chunkList) { if (opts.external) c.offset = pos + c.at; else { c.offset = pos; pos += c.size; } }
       const moov = buildMoov((t) => t.chunks.map((c) => c.offset));
 
       const hw = new Writer();

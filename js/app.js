@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '0.23.0';
+  const VERSION = '0.24.0';
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
@@ -456,7 +456,7 @@
     return new Promise((resolve) => {
       const inp = document.createElement('input');
       inp.type = 'file';
-      inp.accept = audioOnly === 'cut' ? (isCoarse ? 'video/*' : 'video/*,.mkv,.webm,.avi,.flv') : audioOnly === 'font' ? (isCoarse ? '*/*' : '.ttf,.otf,.woff,.woff2') : audioOnly ? (isCoarse && fileInput.accept === '*/*' ? '*/*' : 'audio/*,' + AUDIO_EXTS.join(',')) : fileInput.accept;
+      inp.accept = audioOnly === 'cut' ? (isCoarse ? (fileInput.accept === '*/*' ? '*/*' : 'video/*,audio/*') : 'video/*,audio/*,.mkv,.webm,.avi,.flv,' + CUT_AUDIO_EXTS.join(',')) : audioOnly === 'font' ? (isCoarse ? '*/*' : '.ttf,.otf,.woff,.woff2') : audioOnly ? (isCoarse && fileInput.accept === '*/*' ? '*/*' : 'audio/*,' + AUDIO_EXTS.join(',')) : fileInput.accept;
       inp.multiple = multiple;
       inp.addEventListener('change', () => resolve([...inp.files].map((file) => ({ file }))));
       inp.addEventListener('cancel', () => resolve([]));
@@ -926,10 +926,12 @@
   // re-encoding — fast even for very big files. The start can only be on a
   // keyframe; the end is exact. Metadata is kept.
   // ---------------------------------------------------------------------------
-  // mode: 'video' (the whole file) or 'sound' (only the chosen sound tracks, see soundcut.js).
+  // Sound files too: cut in their own format, or saved as a video with a black picture.
+  // mode: 'video' (the whole file), 'sound' (only the chosen sound tracks, see soundcut.js)
+  // or 'black' (sound files: as a video with a black picture).
   const cut = { src: null, demux: null, file: null, player: null, parts: [], active: 0, raf: 0, ctl: null, busy: false, mode: 'video', sound: [], pick: new Set() };
   const ciSnapIn = (t) => {
-    if (cut.mode === 'sound') return t; // sound has no keyframes: any start
+    if (cut.mode !== 'video') return t; // sound has no keyframes: any start
     const v = cut.demux.video;
     const k = MP4.keyframeBefore(v, t + 1e-6);
     return Math.max(cut.src.start, v.samples.pts[k]);
@@ -943,37 +945,40 @@
     if (c === 'flv') return { ext: 'flv', mime: 'video/x-flv', name: 'FLV video', remux: FLV.remuxRange };
     return { ext: 'mp4', mime: 'video/mp4', name: 'MP4 video', remux: MP4.remuxRange };
   };
-  const ciSoundSel = () => cut.sound.filter((x) => x.plan && cut.pick.has(x.key));
+  const ciPlan = (x) => (cut.mode === 'black' ? x.video : x.plan);
+  const ciSoundSel = () => cut.sound.filter((x) => ciPlan(x) && cut.pick.has(x.key));
   // The files "Cut it" makes: one per part (video), or one per part and chosen sound track.
   function ciJobs() {
     const partTag = (k) => (cut.parts.length > 1 || $('ciMulti').checked ? `_part${String(k + 1).padStart(2, '0')}` : '');
-    if (cut.mode !== 'sound') {
+    if (cut.mode === 'video') {
       const fmt = ciFmt();
       return cut.parts.map((p, k) => ({ p, k, name: `${ciBase()}_cutit${partTag(k)}.${fmt.ext}`, ext: fmt.ext, mime: fmt.mime, desc: fmt.name }));
     }
     const tracks = ciSoundSel(), tagTrack = cut.sound.length > 1;
     const jobs = [];
     cut.parts.forEach((p, k) => tracks.forEach((x) => jobs.push({
-      p, k, x, ext: x.plan.ext, mime: x.plan.mime, desc: `${x.codec} sound`,
-      name: `${ciBase()}_cutit${partTag(k)}${tagTrack ? `_sound${x.n}${x.lang ? '_' + cleanFileName(x.lang) : ''}` : ''}.${x.plan.ext}`,
+      p, k, x, ext: ciPlan(x).ext, mime: ciPlan(x).mime, desc: cut.mode === 'black' ? 'Video' : `${x.codec} sound`,
+      name: `${ciBase()}_cutit${partTag(k)}${tagTrack ? `_sound${x.n}${x.lang ? '_' + cleanFileName(x.lang) : ''}` : ''}.${ciPlan(x).ext}`,
     })));
     return jobs;
   }
   // One line per sound track: number, language, name, codec, channels, rate → file type.
   function ciRenderTracks() {
     const list = $('ciTrackList');
-    list.hidden = cut.mode !== 'sound' || !cut.sound.length;
+    // A sound file with one track: nothing to choose.
+    list.hidden = cut.mode === 'video' || !cut.sound.length || (!cut.demux.video && cut.sound.length < 2);
     list.replaceChildren(...cut.sound.map((x) => {
       const li = document.createElement('li');
-      li.className = x.plan ? '' : 'off';
+      const plan = ciPlan(x);
+      li.className = plan ? '' : 'off';
       const lab = document.createElement('label');
       lab.className = 'check-row';
       const cb = document.createElement('input');
-      cb.type = 'checkbox'; cb.setAttribute('role', 'switch'); cb.dataset.key = x.key; cb.checked = cut.pick.has(x.key); cb.disabled = !x.plan;
+      cb.type = 'checkbox'; cb.setAttribute('role', 'switch'); cb.dataset.key = x.key; cb.checked = cut.pick.has(x.key); cb.disabled = !plan;
       const sp = document.createElement('span');
       sp.textContent = [`${x.n}`, x.langName, x.name && `"${x.name}"`].filter(Boolean).join(' · ');
       const sm = document.createElement('small');
-      sm.textContent = [x.codec, x.chName, x.sampleRate && `${+(x.sampleRate / 1000).toFixed(1)} kHz`].filter(Boolean).join(' ') + (x.plan ? ` → .${x.plan.ext}` : ' — can\'t be saved on its own');
+      sm.textContent = [x.codec, x.chName, x.sampleRate && `${+(x.sampleRate / 1000).toFixed(1)} kHz`].filter(Boolean).join(' ') + (plan ? ` → .${plan.ext}` : cut.mode === 'black' ? ' — can\'t be saved as a video' : ' — can\'t be saved on its own');
       sp.append(sm);
       lab.append(cb, sp);
       li.append(lab);
@@ -982,6 +987,7 @@
   }
   // "· 2 sound tracks · 1 other track" (subtitles, more video) — shown even for one sound track.
   function ciTrackInfo() {
+    if (!cut.demux.video) { const x = cut.sound[0]; return ` · ${[x.codec, x.chName, x.sampleRate && `${+(x.sampleRate / 1000).toFixed(1)} kHz`].filter(Boolean).join(' ')}${cut.sound.length > 1 ? ` · ${cut.sound.length} sound tracks` : ''}`; }
     const ns = cut.sound.length, other = cut.demux.trackCount ? cut.demux.trackCount - 1 - ns : 0;
     return ` · ${ns ? `${ns} sound track${ns > 1 ? 's' : ''}` : 'no sound'}${other > 0 ? ` · ${other} other track${other > 1 ? 's' : ''}` : ''}`;
   }
@@ -993,7 +999,9 @@
     ciRenderTracks();
     ciUpdate();
   }
-  const CUT_PICKER_TYPES = [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.flv'] } }];
+  const CUT_AUDIO_EXTS = [...AUDIO_EXTS, '.m4b', '.mp2', '.ac3', '.eac3', '.ec3', '.dts', '.aif', '.aiff', '.mka'];
+  const CUT_PICKER_TYPES = [{ description: 'Videos and sound', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.flv'], 'audio/*': CUT_AUDIO_EXTS } }];
+  const isCutAudio = (f) => /^audio\//.test(f.type) || CUT_AUDIO_EXTS.some((x) => f.name.toLowerCase().endsWith(x));
   // The container by its first bytes: Matroska/WebM (EBML), AVI (RIFF … AVI), FLV — else MP4/MOV.
   const sniffContainer = async (file) => {
     const b = new Uint8Array(await file.slice(0, 12).arrayBuffer());
@@ -1006,10 +1014,22 @@
   const CONTAINERS = { mkv: () => MKV, avi: () => AVI, flv: () => FLV };
   async function probeContainer(file, kind) {
     try {
-      return { demux: await CONTAINERS[kind]().demux(file, busyProgress), audioDecodable: false };
+      return { demux: await CONTAINERS[kind]().demux(file, busyProgress, { audioOk: true }), audioDecodable: false };
     } catch (e) {
       if (e && (e.name === 'AbortError' || e.name === 'NotReadableError')) throw e;
       throw new Error(`"${file.name}" couldn't be read: ${e.message}`);
+    }
+  }
+  // MP4 / MOV with a video, M4A or a plain sound file (see formats/audio.js).
+  async function probeCut(file) {
+    const kind = await sniffContainer(file);
+    if (kind) return probeContainer(file, kind);
+    const sound = await AudioFile.sniff(file);
+    if (sound) return { demux: await AudioFile.demux(file, sound, busyProgress) };
+    if (/\.(m4a|m4b)$/i.test(file.name) || /^audio\//.test(file.type)) return { demux: await MP4.demux(file, { audioOnly: true }) };
+    try { return await probe(file); } catch (e) {
+      if (!/No video track found/.test(e && e.message)) throw e;
+      return { demux: await MP4.demux(file, { audioOnly: true }) };
     }
   }
   async function openCutIt(file) {
@@ -1018,42 +1038,49 @@
       file = sel[0] && sel[0].file;
       if (!file) return;
     }
-    if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|mkv|webm|avi|flv)$/i.test(file.name)) { toast(`"${file.name}" isn't a video (MP4, MOV, MKV, WebM, AVI, FLV).`, 4000); return; }
+    if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|mkv|webm|avi|flv)$/i.test(file.name) && !isCutAudio(file)) { toast(`"${file.name}" isn't a video (MP4, MOV, MKV, WebM, AVI, FLV) or sound file (MP3, M4A, AAC, OGG, Opus, WAV, FLAC, AC-3 …).`, 4500); return; }
     let probed;
     // Reading can be cancelled (the result is then simply ignored).
     const ctl = new AbortController();
-    showBusy('Reading video…', `${file.name} · ${fmtSize(file.size)}`, ctl);
+    showBusy(isCutAudio(file) ? 'Reading sound…' : 'Reading video…', `${file.name} · ${fmtSize(file.size)}`, ctl);
     try {
-      const kind = await sniffContainer(file);
-      probed = await Promise.race([kind ? probeContainer(file, kind) : probe(file), new Promise((res, rej) => ctl.signal.addEventListener('abort', () => rej(new DOMException('Cancelled', 'AbortError'))))]);
+      probed = await Promise.race([probeCut(file), new Promise((res, rej) => ctl.signal.addEventListener('abort', () => rej(new DOMException('Cancelled', 'AbortError'))))]);
     } catch (e) {
       hideBusy();
       if (!(e && e.name === 'AbortError')) toast(`"${file.name}" can't be cut here: ${e && e.message ? e.message : e}`, 6000);
       return;
     } finally { hideBusy(); }
-    const v = probed.demux.video;
+    const v = probed.demux.video || { start: 0, duration: probed.demux.duration };
+    const audioFile = !probed.demux.video;
     const start = Math.max(0, v.start);
-    cut.src = makeSource({ id: 'cutit', name: file.name, origSize: file.size, origLastModified: file.lastModified, start, duration: v.duration, rangeIn: start, rangeOut: v.duration }, file, probed, 0);
+    cut.src = audioFile ? { name: file.name, start, duration: v.duration, url: URL.createObjectURL(AudioFile.playable(probed.demux) || file) } : makeSource({ id: 'cutit', name: file.name, origSize: file.size, origLastModified: file.lastModified, start, duration: v.duration, rangeIn: start, rangeOut: v.duration }, file, probed, 0);
     cut.demux = probed.demux;
     cut.file = file;
     cut.parts = [{ in: start, out: v.duration }];
     cut.active = 0;
-    cut.mode = 'video';
+    cut.mode = audioFile ? 'sound' : 'video';
     try { cut.sound = await SoundCut.list(cut.demux); } catch (e) { console.error(e); cut.sound = []; }
     // Preselected: the default sound track (else the first one that can be saved).
+    if (audioFile && !cut.sound.length) { URL.revokeObjectURL(cut.src.url); cut.src = cut.demux = cut.file = null; toast(`"${file.name}" can't be cut here.`, 5000); return; }
     const first = cut.sound.find((x) => x.plan && x.isDefault) || cut.sound.find((x) => x.plan);
     cut.pick = new Set(first ? [first.key] : []);
     $('ciModeRow').hidden = !cut.sound.length;
-    $('ciMode').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === 'video'));
+    $('ciMode').querySelectorAll('.seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === cut.mode);
+      if (b.dataset.mode === 'video') b.hidden = audioFile;
+      if (b.dataset.mode === 'sound') b.textContent = audioFile ? 'Sound' : 'Sound only';
+      if (b.dataset.mode === 'black') b.hidden = !audioFile || !cut.sound.some((x) => x.video);
+    });
     ciRenderTracks();
     $('ciMulti').checked = false;
     $('ciParts').hidden = true;
     $('ciProgress').hidden = true;
     $('ciGo').disabled = false;
     const video = $('ciVideo');
-    const ds = Render.displaySize(cut.src);
+    const ds = audioFile ? {} : Render.displaySize(cut.src);
     const wrap = video.parentElement;
-    wrap.style.aspectRatio = ds.w && ds.h ? `${ds.w} / ${ds.h}` : '16 / 9';
+    wrap.classList.toggle('sound', audioFile);
+    wrap.style.aspectRatio = audioFile ? '' : ds.w && ds.h ? `${ds.w} / ${ds.h}` : '16 / 9';
     $('ciInfo').textContent = `${file.name} · ${fmtSize(file.size)} · ${fmtTime(v.duration - start, false)}${ds.w ? ` · ${ds.w}×${ds.h}` : ''}${ciTrackInfo()}`;
     $('ciNoPlay').hidden = true;
     const legacy = cut.demux.container === 'avi' || cut.demux.container === 'flv';
@@ -1065,12 +1092,21 @@
       try { cut.player = await CutPreview.legacy(cut.demux, video, $('ciStill')); } catch (e) { console.error(e); cut.player = CutPreview.none(start, 'No preview for this video — cutting works anyway.'); } finally { hideBusy(); }
       video.onerror = null;
     } else {
-      video.hidden = false; $('ciStill').hidden = true;
+      video.hidden = audioFile; $('ciStill').hidden = true;
       video.src = cut.src.url;
       video.currentTime = start;
       cut.player = CutPreview.native(video);
       // Cutting copies the bytes and needs no decoder; only the preview depends on the browser.
-      video.onerror = () => { if (cut.src && video.getAttribute('src')) { $('ciNoPlay').textContent = 'This browser can\'t show a preview of this video — cutting still works.'; $('ciNoPlay').hidden = false; } };
+      if (audioFile) video.onerror = () => {
+        if (!cut.src || !video.getAttribute('src')) return;
+        // The file with an index around it doesn't play here: try the plain file.
+        if (AudioFile.playable(cut.demux) && !cut.src.plain) { cut.src.plain = true; URL.revokeObjectURL(cut.src.url); cut.src.url = URL.createObjectURL(cut.file); video.src = cut.src.url; return; }
+        cut.player.destroy();
+        cut.player = CutPreview.none(cut.src.start, `This browser can't play this file (${cut.sound[0].codec}), so there's no preview — cutting still works.`);
+        cut.player.onupdate = ciUpdate;
+        $('ciNoPlay').textContent = cut.player.hint; $('ciNoPlay').hidden = false; $('ciPlayBtn').hidden = true;
+        ciUpdate();
+      }; else video.onerror = () => { if (cut.src && video.getAttribute('src')) { $('ciNoPlay').textContent = 'This browser can\'t show a preview of this video — cutting still works.'; $('ciNoPlay').hidden = false; } };
     }
     if (cut.player.hint) { $('ciNoPlay').textContent = cut.player.hint; $('ciNoPlay').hidden = false; }
     $('ciPlayBtn').hidden = cut.player.canPlay === false;
@@ -1087,13 +1123,15 @@
     $('ciEndH').style.left = pct(p.out) + '%';
     $('ciSels').replaceChildren(...cut.parts.map((q, k) => { const d = document.createElement('div'); d.className = 'range-sel' + (k === cut.active ? '' : ' other'); d.style.left = pct(q.in) + '%'; d.style.width = (pct(q.out) - pct(q.in)) + '%'; return d; }));
     $('ciPos').style.left = pct(clamp(cut.player ? cut.player.time : min, min, max)) + '%';
-    const sound = cut.mode === 'sound';
+    const sound = cut.mode !== 'video';
     // Expected size: share of the file (video), or the chosen tracks' bitrate (sound; unknown for Matroska read via its index).
     const sel = sound ? ciSoundSel() : [];
     const share = (q) => (sound ? (sel.length && sel.every((x) => x.bps) ? (sel.reduce((a, x) => a + x.bps, 0) / 8) * (q.out - q.in) : 0) : ((q.out - q.in) / full) * cut.file.size);
     const est = (q) => (share(q) ? ` · ~${fmtSize(share(q))}` : '');
     $('ciLen').innerHTML = `<strong>${fmtTime(p.out - p.in, false)}</strong><br>${fmtTime(p.in, false)} – ${fmtTime(p.out, false)}${est(p)}`;
-    $('ciKeyHint').textContent = sound ? 'Sound only: start and end are exact — sound has no keyframes. Nothing is re-encoded.'
+    $('ciKeyHint').textContent = cut.mode === 'black' ? 'A video with a black picture. The sound is copied as it is (nothing is re-encoded), so even hours take only seconds.'
+      : sound && !cut.demux.video ? 'Start and end can be anywhere (exact to a tenth of a second or better) — sound has no keyframes. Nothing is re-encoded.'
+      : sound ? 'Sound only: start and end are exact — sound has no keyframes. Nothing is re-encoded.'
       : p.in > min + 0.01 ? `Starts on the keyframe at ${fmtTime(p.in)} — without re-encoding a cut can only begin on a keyframe. The end is exact.` : 'The start can only be set to a keyframe (no re-encoding); the end is exact.';
     const multi = $('ciMulti').checked;
     if (multi) {
@@ -1111,7 +1149,7 @@
     const jobs = ciJobs();
     const one = cut.sound.length === 1 ? cut.sound[0] : null;
     $('ciOut').textContent = !jobs.length
-      ? (one && !one.plan ? `This sound (${one.codec}) can't be saved on its own.` : 'Choose at least one sound track.')
+      ? (one && !ciPlan(one) ? `This sound (${one.codec}) can't be saved ${cut.mode === 'black' ? 'as a video' : 'on its own'}.` : 'Choose at least one sound track.')
       : jobs.length > 1
         ? `→ ${jobs.length} files: ${jobs[0].name} … ${jobs[jobs.length - 1].name}${$('ciZip').checked ? ` in ${ciBase()}_cutit.zip` : ''}`
         : `→ ${jobs[0].name}${est(p)}`;
@@ -1144,7 +1182,7 @@
       e.preventDefault();
       const p = cut.parts[cut.active];
       const d = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1);
-      if (isStart && cut.mode === 'sound') seekTo(setIn(p.in + d));
+      if (isStart && cut.mode !== 'video') seekTo(setIn(p.in + d));
       else if (isStart) {
         // Jump to the previous/next keyframe.
         const v = cut.demux.video;
@@ -1232,7 +1270,7 @@
     if (!jobs.length) return;
     const single = jobs.length === 1;
     const zip = !single && $('ciZip').checked;
-    const sound = cut.mode === 'sound';
+    const sound = cut.mode !== 'video', black = cut.mode === 'black';
     const fmt = ciFmt();
     // Desktop, one file: write straight into a file you choose (fine for huge files).
     let handle = null;
@@ -1257,7 +1295,7 @@
       for (let k = 0; k < jobs.length; k++) {
         const job = jobs[k], p = job.p, name = job.name;
         const run = (w, prog) => (job.x
-          ? SoundCut.write(cut.demux, job.x, p.in, p.out, w, prog, { cache: caches[job.k], meta })
+          ? SoundCut.write(cut.demux, job.x, p.in, p.out, w, prog, { cache: caches[job.k], meta, black })
           : fmt.remux(cut.demux, p.in, p.out, w, prog, { exactEnd: true, meta }));
         const prog = (f) => {
           if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -1330,7 +1368,7 @@
       if (!$('cutModal').hidden || !e.dataTransfer.files.length) return;
       e.preventDefault();
       const list = await fromDataTransfer(e.dataTransfer);
-      if (list.length > 1) toast('One video at a time — taking the first one.', 3000);
+      if (list.length > 1) toast('One file at a time — taking the first one.', 3000);
       if (list[0]) openCutIt(list[0].file);
     });
   }
@@ -8720,12 +8758,12 @@
     $('shInfo').textContent = files.length === 1 ? `"${files[0].name}" (${fmtSize(files[0].size)})` : `${files.length} files (${fmtSize(files.reduce((a, f) => a + f.size, 0))})`;
     $('shAdd').hidden = !last;
     if (last) { const n = last.name || 'last project'; $('shAdd').textContent = `Add to "${n.length > 28 ? n.slice(0, 26) + '…' : n}"`; $('shAdd').title = `Add to "${n}"`; }
-    $('shCut').hidden = !(files.length === 1 && videos.length === 1);
+    $('shCut').hidden = !(files.length === 1 && (videos.length === 1 || isCutAudio(files[0])));
     $('shBatch').hidden = !videos.length || (files.length === 1 && false);
     const done = () => { closeModal('shareModal'); $('shNew').onclick = $('shAdd').onclick = $('shCut').onclick = $('shBatch').onclick = $('shClose').onclick = null; };
     $('shNew').onclick = () => { done(); handleFiles(files); };
     $('shAdd').onclick = async () => { done(); await openProject(last.id); showEditor(); handleFiles(files); };
-    $('shCut').onclick = () => { done(); openCutIt(videos[0]); };
+    $('shCut').onclick = () => { done(); openCutIt(files[0]); };
     $('shBatch').onclick = () => { done(); openModal('batchModal'); addBatchFiles(videos); };
     $('shClose').onclick = done;
     openModal('shareModal');

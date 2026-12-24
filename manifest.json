@@ -26,7 +26,7 @@
     {
       "name": "Just cut it",
       "short_name": "Just cut it",
-      "description": "Trim a video without re-encoding, or save only its sound",
+      "description": "Trim a video or a sound file without re-encoding",
       "url": "/just-cut-it",
       "icons": [
         {
@@ -62,7 +62,13 @@
             ".webp",
             ".mp3",
             ".m4a",
-            ".wav"
+            ".wav",
+            ".aac",
+            ".ogg",
+            ".opus",
+            ".flac",
+            ".ac3",
+            ".mka"
           ]
         }
       ]

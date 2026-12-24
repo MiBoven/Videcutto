@@ -139,8 +139,10 @@
         if (t.fps) kids.push(uEl(ID.DefaultDuration, Math.round(1e9 / t.fps)));
         kids.push(el(ID.Video, uEl(ID.PixelWidth, t.width), uEl(ID.PixelHeight, t.height)));
       } else {
-        kids.push(sEl(ID.CodecID, AUDIO_IDS[t.codec]));
-        if (t.codec === 'opus') {
+        kids.push(sEl(ID.CodecID, t.codecId || AUDIO_IDS[t.codec]));
+        if (t.codecId) { // any codec with its data as given
+          if (t.priv) kids.push(bEl(ID.CodecPrivate, t.priv));
+        } else if (t.codec === 'opus') {
           const d = t.description && t.description.length >= 19 ? t.description : opusHead(t.channels, opusPreSkip(t.description), t.sampleRate);
           kids.push(bEl(ID.CodecPrivate, d));
           kids.push(uEl(ID.CodecDelay, Math.round((opusPreSkip(d) / 48000) * 1e9)));
@@ -535,7 +537,8 @@
   /**
    * @param {Blob} blob
    * @param {(f: number) => void} [onProgress] share of the file read (0…1)
-   * @param {{ full?: boolean }} [opts] full: always index every block (no Cues shortcut)
+   * @param {{ full?: boolean, audioOk?: boolean }} [opts] full: always index every block (no Cues shortcut);
+   *   audioOk: a file with sound only is fine too (video: null)
    * @returns {Promise<{ container: 'mkv', webm, reader, video, audio, duration, blob, meta, infoExtra, tags, chapters, sparse? }>}
    *
    * Fast path: a finished file has Cues (keyframe times + cluster positions).
@@ -610,19 +613,19 @@
     }
     const firstCluster = q;
     const vT = tracks.find((t) => t.type === 1), aT = tracks.find((t) => t.type === 2);
-    if (!vT) throw new Error('No video track found');
+    if (!vT && !(opts.audioOk && aT)) throw new Error('No video track found');
     // All other tracks are copied too: more sound tracks (languages, commentary), subtitles, more video.
     const oT = tracks.filter((t) => t !== vT && t !== aT && (t.type === 1 || t.type === 2 || t.type === 17));
     const result = (video, audio, duration, sparse, others = []) => {
       onProgress(1);
       // All sound tracks as they are listed (Just cut it: sound only); their blocks come from audio/others or indexRange.
       const soundTracks = tracks.filter((t) => t.type === 2).map((t) => trackInfo(t, false, { samples: { count: 0 }, start: 0, duration: 0 }));
-      return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, others, soundTracks, trackCount: 1 + (aT ? 1 : 0) + oT.length, duration, blob, meta: {}, infoExtra, tags, chapters, tsScale, sparse };
+      return { container: 'mkv', webm: docType === 'webm', reader: R, video, audio, others, soundTracks, trackCount: (vT ? 1 : 0) + (aT ? 1 : 0) + oT.length, duration, blob, meta: {}, infoExtra, tags, chapters, tsScale, sparse };
     };
     const buildOthers = (blocks) => oT.map((t) => buildTrack(t, blocks.get(t.number), tsScale, t.type === 1)).filter(Boolean);
 
     // Fast path: Cues.
-    if (!opts.full && seeks.has(ID.Cues)) {
+    if (vT && !opts.full && seeks.has(ID.Cues)) {
       try {
         // A second SeekHead (mkvmerge puts one at the end) can list more.
         if (seeks.has(ID.SeekHead)) await readSeekHead(seeks.get(ID.SeekHead));
@@ -678,10 +681,10 @@
     const blocks = newBlocks([vT, aT, ...oT]);
     // Tags / Chapters may come after the clusters.
     await opener(blob).scanClusters(firstCluster, segEnd, blocks, onProgress, readHeader);
-    const video = buildTrack(vT, blocks.get(vT.number), tsScale, true);
+    const video = vT ? buildTrack(vT, blocks.get(vT.number), tsScale, true) : null;
     const audio = aT ? buildTrack(aT, blocks.get(aT.number), tsScale, false) : null;
-    if (!video) throw new Error('No video track found');
-    return result(video, audio, Math.max(video.duration, audio ? audio.duration : 0), null, buildOthers(blocks));
+    if (vT ? !video : !audio) throw new Error(vT ? 'No video track found' : 'No sound found');
+    return result(video, audio, Math.max(video ? video.duration : 0, audio ? audio.duration : 0), null, buildOthers(blocks));
   }
 
   /**
